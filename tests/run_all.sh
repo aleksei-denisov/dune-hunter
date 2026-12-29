@@ -7,7 +7,7 @@ for g in car weight sand world dunes; do
 	"$GODOT" --headless --path . --script res://tests/run_tests.gd -- $g > "$out/$g" 2>&1 &
 	pids="$pids $!"
 done
-for g in field roads surfaces highway tour tiles; do
+for g in field roads surfaces highway tour tiles climb summit1 summit2 summit3; do
 	"$GODOT" --headless --path . --script res://tests/world_tests.gd -- $g > "$out/world_$g" 2>&1 &
 	pids="$pids $!"
 done

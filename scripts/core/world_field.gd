@@ -56,7 +56,7 @@ static var REDSOIL := _kind("красный грунт", 0.95, 0.10, 0.75, 0.72,
 static var ROCK := _kind("скала", 1.05, 0.0, 0.5, 0.40, 0.2, "635e5b")
 static var SCREE := _kind("осыпь", 0.80, 0.28, 0.95, 1.0, 0.5, "7d746a")
 static var GRASS := _kind("степь", 0.90, 0.05, 0.8, 0.85, 0.35, "9d9550")
-static var SNOW := _kind("снег", 0.48, 0.30, 0.8, 0.85, 0.8, "f3f6fa")
+static var SNOW := _kind("снег", 0.66, 0.15, 1.0, 0.70, 0.8, "f3f6fa")
 static var PEBBLES := _kind("сухое русло", 0.88, 0.22, 0.85, 0.95, 0.6, "b3a58c")
 static var DIRT_ROAD := _kind("грунтовка", 1.0, 0.0, 0.62, 0.50, 0.8, "a37a50")
 static var TARMAC := _kind("асфальт", 1.18, 0.0, 0.42, 0.33, 0.0, "4a4a4d")
@@ -84,9 +84,6 @@ func _init(world_seed := 7) -> void:
 	_small = DuneField._noise(world_seed + 24, 75.0)
 	_rough = DuneField._noise(world_seed + 25, 9.0)
 	_ridge = DuneField._noise(world_seed + 26, 1450.0)
-	_ridge.fractal_type = FastNoiseLite.FRACTAL_RIDGED
-	_ridge.fractal_octaves = 4
-	_ridge.fractal_gain = 0.42
 	_mesa = DuneField._noise(world_seed + 27, 640.0)
 	_river = DuneField._noise(world_seed + 28, 1500.0)
 	net = RoadNet.new(world_seed)
@@ -282,13 +279,22 @@ func _land(x: float, z: float, w: PackedFloat64Array, r: RoadNet.Hit) -> float:
 		var level := floorf(u)
 		h += w[CANYON] * ((level + smoothstep(0.74, 0.96, u - level)) * 15.0 - 26.0 + hills * 10.0 + small * 0.9 + rough * 0.12)
 	if w[MOUNTAINS] > 0.0:
-		var ridge := clampf(_ridge.get_noise_2d(x, z) * 0.5 + 0.5, 0.0, 1.0)
+		var ridge := _crest(x, z)
 		var open := lerpf(0.10, 1.0, smoothstep(15.0, NEAR, road))    # valleys for the roads
-		h += w[MOUNTAINS] * (12.0 + hills * 18.0 + open * (245.0 * ridge * ridge + mid * 9.0 + small * 3.0) + rough * 0.18)
+		h += w[MOUNTAINS] * (12.0 + hills * 18.0 + open * (260.0 * ridge * ridge + mid * 9.0 + small * 3.0) + rough * 0.18)
 	if w[STEPPE] > 0.0:
 		h += w[STEPPE] * (hills * 26.0 + mid * 11.0 + small * 1.4 + rough * 0.07)
 	h -= _river_depth(w) * river(x, z)
 	return h + _crater(x, z) * (1.0 - w[LAKE] * 0.7) * smoothstep(60.0, 180.0, road)
+
+
+## 0 in the valleys .. 1 on the crests of the mountains. Crests are rounded, so
+## a buggy can drive along them to the summits; the faces between are steep.
+func _crest(x: float, z: float) -> float:
+	var a := _ridge.get_noise_2d(x, z)
+	var b := _ridge.get_noise_2d(x * 2.0 + 700.0, z * 2.0 - 300.0)
+	var c := _ridge.get_noise_2d(x * 4.0 - 500.0, z * 4.0 + 900.0)
+	return clampf(0.72 * (1.0 - sqrt(a * a + 0.0036)) + 0.20 * (1.0 - sqrt(b * b + 0.01)) + 0.08 * (1.0 - sqrt(c * c + 0.02)), 0.0, 1.0)
 
 
 ## 1 in the bed of a dry river, 0 outside.
