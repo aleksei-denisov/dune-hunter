@@ -23,6 +23,7 @@ func _init() -> void:
 		_loops[n] = _player(n)
 	for n in ["impact", "shift", "vent"]:
 		_shots[n] = _player(n)
+	_shots["thud"] = _player("impact")
 
 
 func _player(n: String) -> AudioStreamPlayer:
@@ -101,7 +102,8 @@ func update(sim: BuggySim, dt: float) -> void:
 		shot("shift", 0.22, 1.0)
 	if sim.landing > 1.5:
 		var hard := smoothstep(1.0, 11.0, sim.landing)
-		shot("impact", 0.15 + 0.6 * hard, 1.1 - 0.4 * hard)
+		shot("impact", 0.12 + 0.5 * hard, 0.95 - 0.3 * hard)
+		shot("thud", 0.2 + 0.7 * hard, 0.5 - 0.12 * hard)      # half a ton coming down
 
 
 func _exit_tree() -> void:

@@ -22,6 +22,10 @@ var _steer := 0.0
 var _cam_dir := Vector3.FORWARD
 var _cam_y := 0.0
 var _shake := 0.0
+var _cam_rate := 9.0          # how closely the camera follows up and down
+var _bob := 0.0               # m, the camera dips when the buggy lands
+var _bob_v := 0.0
+var _pull := 0.0              # m, it falls back under acceleration
 # self-check: DH_SHOT=file.png DH_TIME=8 DH_CAM=0 DH_AT=x,z drives by itself and saves a picture
 var _shot := OS.get_environment("DH_SHOT")
 # DH_REGION=0..5 starts in that country, DH_ROAD=axis,line,metre on that road, DH_MAP=0..2 sets the map
@@ -36,7 +40,7 @@ var _coarse := 0           # frames without the finest ground under the buggy
 func _ready() -> void:
 	field = WorldField.new()
 	sim = BuggySim.new(BuggyParams.load_json("res://data/vehicles/buggy.json"), field)
-	var store := SetupStore.new(sim.p, Garage.keys(), setups_file if not _auto else "user://setups_auto.json")
+	var store := SetupStore.new(sim.p, Garage.keys(), setups_file if not _auto else "user://setups_auto.json", Garage.limits())
 	store.load_current(sim.p)
 	sim.rebuild()
 	garage = Garage.new(sim, store)
@@ -201,7 +205,9 @@ func _physics_process(dt: float) -> void:
 	sim.step(dt, gas, stop, angle)
 	hud.distance += (sim.pos - before).length()
 	if sim.landing > 2.0:
-		_shake = minf(sim.landing * 0.018, 0.2)
+		_shake = minf(sim.landing * 0.007, 0.07)
+		_bob_v -= minf(sim.landing, 12.0) * 0.45
+		effects.burst(sim.landing)
 	if absf(sim.pos.x) > REBASE or absf(sim.pos.z) > REBASE:
 		_rebase(roundf(sim.pos.x), roundf(sim.pos.z))
 
@@ -245,7 +251,9 @@ func _camera(dt: float) -> void:
 	var at := view.position
 	if cam_mode == 2:
 		camera.fov = 80.0
-		camera.transform = view.transform * Transform3D(Basis(Vector3.RIGHT, -0.05), Vector3(-0.2, 0.68, 0.12))
+		# the driver's head: it nods and sways with the loads
+		var l := sim.loose
+		camera.transform = view.transform * Transform3D(Basis.from_euler(Vector3(-0.05 + l.z * 0.5, 0, -l.x * 0.5)), Vector3(-0.2 + l.x * 0.6, 0.68 + l.y * 0.6, 0.12 + l.z * 0.6))
 		return
 	# look where it moves more than where it points, so slides can be seen
 	var flat := Vector3(sim.vel.x, 0, sim.vel.z)
@@ -255,15 +263,21 @@ func _camera(dt: float) -> void:
 		want = (want + flat.normalized() * 0.9).normalized()
 	if want.length() > 0.1:
 		_cam_dir = _cam_dir.slerp(want, 1.0 - exp(-dt * 4.0)).normalized() if _cam_dir.dot(want) > -0.99 else want
-	_cam_y = lerpf(_cam_y, at.y, 1.0 - exp(-dt * 9.0))
-	var far := 5.6 if cam_mode == 0 else 11.0
-	var eye := Vector3(at.x, _cam_y, at.z) - _cam_dir * far + Vector3.UP * far * 0.36
-	eye.y = maxf(eye.y, field.height(sim.origin_x + eye.x, sim.origin_z + eye.z) + 0.9)
+	# in a jump the camera stays behind, so the climb and the fall can be seen
+	_cam_rate = 1.8 if sim.air_time > 0.12 else move_toward(_cam_rate, 9.0, dt * 9.0)
+	_cam_y = clampf(lerpf(_cam_y, at.y, 1.0 - exp(-dt * _cam_rate)), at.y - 2.2, at.y + 2.2)
+	var step := minf(dt, 0.03)
+	_bob_v += (-190.0 * _bob - 10.0 * _bob_v) * step
+	_bob += _bob_v * step
+	_pull = lerpf(_pull, clampf(-sim.accel.z * 0.06, -0.5, 0.7), 1.0 - exp(-dt * 3.0))
+	var far := (6.0 if cam_mode == 0 else 11.0) + _pull
+	var eye := Vector3(at.x, _cam_y, at.z) - _cam_dir * far + Vector3.UP * (1.0 if cam_mode == 0 else 3.4)
+	eye.y = maxf(eye.y, field.height(sim.origin_x + eye.x, sim.origin_z + eye.z) + 0.8)
 	_shake = move_toward(_shake, 0.0, dt * 0.5)
-	eye += Vector3(sin(_time * 71.0), cos(_time * 83.0), 0) * _shake
+	eye += Vector3(sin(_time * 47.0) * _shake, cos(_time * 59.0) * _shake + _bob, 0)
 	camera.position = eye
-	camera.look_at(Vector3(at.x, lerpf(_cam_y, at.y, 0.5) + 0.7, at.z) + _cam_dir * 2.0)
-	camera.fov = lerpf(62.0, 78.0, smoothstep(5.0, 38.0, sim.speed()))
+	camera.look_at(Vector3(at.x, lerpf(_cam_y, at.y, 0.45) + 0.55 + _bob * 0.5, at.z) + _cam_dir * 2.0)
+	camera.fov = lerpf(58.0, 72.0, smoothstep(5.0, 38.0, sim.speed()))
 
 
 ## Physical keys, so it works the same with a Russian layout.

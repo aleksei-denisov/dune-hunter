@@ -3,7 +3,7 @@
 cd "$(dirname "$0")/.." || exit 1
 GODOT="${GODOT:-/Applications/Godot.app/Contents/MacOS/Godot}"
 out=$(mktemp -d); pids=""
-for g in car sand world dunes; do
+for g in car weight sand world dunes; do
 	"$GODOT" --headless --path . --script res://tests/run_tests.gd -- $g > "$out/$g" 2>&1 &
 	pids="$pids $!"
 done

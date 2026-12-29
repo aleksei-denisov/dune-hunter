@@ -7,6 +7,7 @@ const STEP := 0.4             # m between segments
 
 var sim: BuggySim
 var _dust: Array[GPUParticles3D] = []
+var _burst: GPUParticles3D
 var _ruts: MultiMesh
 var _rut_node: MultiMeshInstance3D
 var _next := 0
@@ -18,6 +19,19 @@ func _init(car: BuggySim) -> void:
 	for i in 4:
 		_dust.append(_emitter(i >= 2))
 		add_child(_dust[i])
+	_burst = _emitter(true)
+	_burst.one_shot = true
+	_burst.explosiveness = 0.95
+	_burst.emitting = false
+	_burst.amount_ratio = 1.0
+	_burst.lifetime = 1.6
+	var pm := _burst.process_material as ParticleProcessMaterial
+	pm.direction = Vector3.UP
+	pm.spread = 82.0
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(1.0, 0.05, 1.5)
+	pm.gravity = Vector3(0, -3.0, 0)
+	add_child(_burst)
 	var quad := PlaneMesh.new()
 	quad.size = Vector2(1, 1)
 	var m := StandardMaterial3D.new()
@@ -56,6 +70,8 @@ func _emitter(rear: bool) -> GPUParticles3D:
 	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.vertex_color_use_as_albedo = true
+	mat.proximity_fade_enabled = true       # no hard line where a puff meets the ground
+	mat.proximity_fade_distance = 0.4
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.7, 0.7)
 	quad.material = mat
@@ -95,6 +111,21 @@ func _emitter(rear: bool) -> GPUParticles3D:
 
 func rebase(dx: float, dz: float) -> void:
 	_rut_node.position -= Vector3(dx, 0, dz)
+
+
+## Dust knocked out from under a landing buggy. speed: m/s into the ground.
+func burst(speed: float) -> void:
+	var s := sim.surfaces[2]
+	if s.dust < 0.1:
+		return
+	var pm := _burst.process_material as ParticleProcessMaterial
+	pm.initial_velocity_min = 0.8
+	pm.initial_velocity_max = 1.5 + speed * 0.7
+	var c := s.color.linear_to_srgb().lightened(0.18)
+	c.a = clampf(speed / 7.0, 0.2, 1.0) * minf(s.dust, 1.0)
+	pm.color = c
+	_burst.global_transform = Transform3D(sim.basis, sim.pos - sim.basis.y * (sim.p.cg_height - 0.1))
+	_burst.restart()
 
 
 func update() -> void:

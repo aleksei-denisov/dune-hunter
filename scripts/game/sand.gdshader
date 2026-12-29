@@ -19,7 +19,7 @@ void vertex() {
 }
 
 vec2 hash2(vec2 p) {
-	p = mod(p, 32.0);       // 64 m in cells of 2 m
+	p = mod(p, 128.0);      // 64 m in cells of half a metre
 	return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453);
 }
 
@@ -80,16 +80,17 @@ void fragment() {
 	col *= 1.0 + (tiny - 0.5) * 0.55 * close * (1.0 - sand) * (1.0 - 0.7 * UV.y);
 
 	vec3 n = normalize(up_n);
-	// wind ripples, about half a metre apart
-	vec2 wave = vec2(110.0, 46.0) * 6.2831853 / 64.0;
+	// wind ripples, 20 cm apart
+	vec2 wave = vec2(290.0, 121.0) * 6.2831853 / 64.0;
+	float fine_grain = 1.0 - smoothstep(9.0, 30.0, dist);
 	float phase = dot(ground, wave) + 7.0 * big + 2.0 * fine;
-	n.xz -= normalize(wave) * cos(phase) * 0.22 * close * sand;
-	col *= 1.0 + 0.05 * sin(phase) * close * sand;
+	n.xz -= normalize(wave) * cos(phase) * 0.20 * fine_grain * sand;
+	col *= 1.0 + 0.06 * sin(phase) * fine_grain * sand;
 
 	float rough = 0.95;
-	if (UV.y > 0.02 && dist < 140.0) {
-		float line = 1.0 - smoothstep(0.03, 0.10 + fwidth(ground.x) * 0.4, cracks(ground / 2.0));
-		col *= 1.0 - 0.45 * line * UV.y * (1.0 - smoothstep(50.0, 140.0, dist));
+	if (UV.y > 0.02 && dist < 90.0) {
+		float line = 1.0 - smoothstep(0.03, 0.09 + fwidth(ground.x) * 1.6, cracks(ground * 2.0));
+		col *= 1.0 - 0.45 * line * UV.y * (1.0 - smoothstep(25.0, 90.0, dist));
 	}
 	// dirt first, asphalt over it where they cross
 	if (road.z < road.w) {

@@ -122,6 +122,13 @@ func _wheels(at: Vector2) -> void:
 		var comp := sim.compression(i)
 		draw_rect(bar, Color(1, 1, 1, 0.18))
 		draw_rect(Rect2(bar.position.x, bar.end.y - 64 * comp, 8, 64 * comp), Color("ff3b28") if comp > 0.9 else Color("6ab8ff"))
+	# where the weight rests between the wheels now; the ring is its place at a standstill
+	var sum := sim.fz[0] + sim.fz[1] + sim.fz[2] + sim.fz[3]
+	var home := at + Vector2(118, 58 + 96 * (1.0 - sim.p.front_weight))
+	draw_arc(home, 6, 0, TAU, 20, Color(1, 1, 1, 0.5), 1.5)
+	if sum > 200.0:
+		var side := (sim.fz[1] + sim.fz[3] - sim.fz[0] - sim.fz[2]) / sum
+		draw_circle(at + Vector2(118 + 52 * side, 58 + 96 * (sim.fz[2] + sim.fz[3]) / sum), 5, Color("ffd24a"))
 	var soft := (sim.soft[0] + sim.soft[1] + sim.soft[2] + sim.soft[3]) * 0.25
 	var dug := maxf(sim.dig[2], sim.dig[3]) * 100.0
 	_text(at + Vector2(10, 18), "зарылся %d см   %.1f g" % [roundi(dug), sim.accel.length() / 9.81], 13)

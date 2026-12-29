@@ -1,7 +1,7 @@
 extends SceneTree
 ## Headless physics and world checks. Run:
 ##   godot --headless --path . --script res://tests/run_tests.gd
-## One group only (they do not depend on each other): add  -- car | sand | world | dunes
+## One group only (they do not depend on each other): add  -- car | weight | sand | world | dunes
 
 const DT := 1.0 / 120.0
 var failures := 0
@@ -11,7 +11,7 @@ var p: BuggyParams
 func _init() -> void:
 	p = BuggyParams.load_json("res://data/vehicles/buggy.json")
 	var groups := {"car": [_rest, _straight, _brakes, _turning, _air, _drops],
-			"sand": [_slopes, _sand, _rollover, _rebase], "world": [_world], "dunes": [_dunes]}
+			"weight": [_balance, _heft], "sand": [_slopes, _sand, _rollover, _rebase], "world": [_world], "dunes": [_dunes]}
 	var asked := OS.get_cmdline_user_args()
 	for name in groups:
 		if asked.is_empty() or name in asked:
@@ -148,6 +148,82 @@ func _air() -> void:
 			check(s.air_time > 0.9, "air time counted")
 	check(rates[1] > rates[0] + 0.03, "gas lifts the nose (%.2f rad/s)" % rates[1])
 	check(rates[2] < rates[0] - 0.03, "brakes drop it (%.2f rad/s)" % rates[2])
+
+
+## The centre of gravity follows the loads.
+func _balance() -> void:
+	print("Moving centre of gravity")
+	var s := car(plane(0, 0.1))
+	run(s, 2.0)
+	check(s.cg_shift.length() < 0.003 and s.loose.length() < 0.005, "at a standstill it is where it should be (%.1f mm)" % (s.cg_shift.length() * 1000))
+	s.roll_at(20.0)
+	run(s, 0.6, 0, 1.0)
+	check(s.cg_shift.z < -0.004, "braking moves it %.1f cm forward" % (-s.cg_shift.z * 100))
+	s = car(plane(0, 0.1))
+	run(s, 0.5)
+	run(s, 0.8, 1.0)
+	check(s.cg_shift.z > 0.003, "gas moves it %.1f cm back" % (s.cg_shift.z * 100))
+	for side in [-1.0, 1.0]:
+		s = car(plane(0, 0.1))
+		run(s, 0.5)
+		s.roll_at(15.0)
+		run(s, 1.0, 0.3, 0, 0.12 * side)
+		check(s.cg_shift.x * side < -0.004, "a turn to the %s moves it %.1f cm outwards" % ["right" if side > 0 else "left", absf(s.cg_shift.x) * 100])
+	# in the air nothing outside pushes: whatever moves inside, the whole must fly on as it was
+	s = car(plane(), 40.0)
+	s.roll_at(15.0)
+	s.ang = Vector3(0.6, 0.1, 0.3)
+	run(s, 0.1)
+	var v0 := s.vel + s.basis * s.loose_vel * (p.loose_mass / p.mass)
+	var t0 := s.vel.length()
+	run(s, 1.2)
+	var v1 := s.vel + s.basis * s.loose_vel * (p.loose_mass / p.mass)
+	var off := Vector2(v1.x - v0.x, v1.z - v0.z).length()
+	check(off < 0.6 and absf(v0.y - v1.y - 1.2 * 9.81) < 0.4, "in flight it falls with 1 g (%.2f m/s), sideways only the air slows it (%.2f of %.0f m/s)" % [v0.y - v1.y, off, t0])
+	check(s.ang.length() < 0.75, "and does not start to spin by itself (%.2f rad/s)" % s.ang.length())
+
+
+## It moves like half a ton and more, not like a model car.
+func _heft() -> void:
+	print("Weight")
+	var spin := []
+	var slow := []
+	for m in [500.0, 780.0, 1200.0]:
+		p.mass = m
+		var s := car(plane(), 60.0)
+		s.roll_at(15.0)
+		run(s, 1.0, 1.0)
+		spin.append(s.ang.x)
+		s = car(plane(0, 0.1))
+		run(s, 0.5)
+		s.roll_at(60 / 3.6)       # above that the engine is the limit, not the grip
+		var t := 0.0
+		while s.vx < 100 / 3.6 and t < 30.0:
+			s.step(DT, 1, 0, 0)
+			t += DT
+		slow.append(t)
+	p.mass = 780.0
+	check(spin[0] > spin[1] and spin[1] > spin[2], "the heavier, the less gas turns it in the air: %.0f, %.0f, %.0f deg/s" % [rad_to_deg(spin[0]), rad_to_deg(spin[1]), rad_to_deg(spin[2])])
+	check(slow[0] < slow[1] and slow[1] < slow[2], "and the slower it goes from 60 to 100 km/h: %.1f, %.1f, %.1f s" % slow)
+	# landing: it squats, comes back slowly and does not bounce over its ride height
+	var s := car(plane(0, 0.3), 1.5)
+	var low := 9.0
+	var at_low := 0.0
+	var back := -1.0
+	var over := 0.0
+	for i in int(4.0 / DT):
+		s.step(DT, 0, 0, 0)
+		if s.pos.y < low:
+			low = s.pos.y
+			at_low = i * DT
+			back = -1.0
+			over = 0.0
+		else:
+			over = maxf(over, s.pos.y - p.cg_height)
+			if back < 0.0 and s.pos.y > p.cg_height - 0.03:
+				back = i * DT - at_low
+	check(low < p.cg_height - 0.25, "after 1.5 m it squats %.0f cm" % ((p.cg_height - low) * 100))
+	check(back > 0.35 and over < 0.03, "takes %.2f s to rise again, %.0f mm too far" % [back, over * 1000])
 
 
 func _drops() -> void:

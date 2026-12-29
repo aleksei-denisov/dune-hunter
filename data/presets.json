@@ -11,7 +11,7 @@
     "clearance": 0.50, "travel_front": 0.65, "travel_rear": 0.75,
     "spring_front": 9500, "spring_rear": 12000,
     "damper_bump_front": 1400, "damper_bump_rear": 1800,
-    "damper_rebound_front": 1900, "damper_rebound_rear": 2500, "bypass_gain": 3.6
+    "damper_rebound_front": 2500, "damper_rebound_rear": 3300, "bypass_gain": 3.6
   },
   "Подъёмы": {
     "drivetrain": "AWD", "max_torque": 320, "torque_rpm": 3000, "final_drive": 5.6,

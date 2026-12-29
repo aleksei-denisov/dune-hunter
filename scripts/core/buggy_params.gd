@@ -21,9 +21,17 @@ var cg_height: float:                # m above the ground at rest: a higher ride
 		return clearance + cg_above_floor
 var track_width := 1.75
 var clearance := 0.40                # m under the belly at rest
-var inertia_pitch := 620.0           # kg m^2
-var inertia_yaw := 950.0
-var inertia_roll := 260.0
+# Radii of gyration, m: how far from the centre the mass sits. Inertia = mass x radius^2,
+# so a heavier buggy is also harder to turn, in the air as well
+var gyration_pitch := 1.10
+var gyration_yaw := 1.27
+var gyration_roll := 0.62
+# Driver, passenger seat, fuel, engine on its rubber mounts: they give under load and
+# take the centre of gravity with them
+var loose_mass := 140.0              # kg, part of `mass`
+var loose_freq := 1.9                # Hz
+var loose_damping := 0.35
+var loose_reach := 0.14              # m
 
 # Wheels: the tyre is a spring too
 var radius_front := 0.36

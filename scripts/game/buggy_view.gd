@@ -13,6 +13,12 @@ var _hubs: Array[Node3D] = []
 var _spinners: Array[Node3D] = []
 var _links: Array = []        # per wheel: lower arm x 2, shock body, spring
 var _mats := {}
+var _shell := Node3D.new()    # frame, engine, seats
+var _driver := Node3D.new()
+var _flag := Node3D.new()
+var _a0 := 1.0                # centre of gravity when the shell was built
+var _floor0 := 0.2
+var _prev_loose := Vector3.ZERO
 var _brake_mat: StandardMaterial3D
 # previous tick, for smooth drawing between ticks
 var _prev_pos := Vector3.ZERO
@@ -70,18 +76,21 @@ static func _stretch(n: Node3D, a: Vector3, b: Vector3) -> void:
 
 
 func _pipe(a: Vector3, b: Vector3, r := 0.022, c := TUBE) -> void:
-	_stretch(_tube(self, r, c), a, b)
+	_stretch(_tube(_shell, r, c), a, b)
 
 
 func _body() -> void:
+	add_child(_shell)
+	_a0 = sim.p.a()
+	_floor0 = sim.p.cg_above_floor
 	var p := sim.p
 	var y0 := -p.cg_height + p.clearance + 0.04
 	var nose := -p.a() - 0.35
 	var tail := p.b() + 0.45
-	_box(self, Vector3(0.74, 0.04, 2.3), Vector3(0, y0, -0.25), DARK)
-	_box(self, Vector3(0.5, 0.42, 0.62), Vector3(0, y0 + 0.28, p.b() + 0.05), STEEL)          # engine
-	_box(self, Vector3(0.7, 0.10, 0.30), Vector3(0, y0 + 0.52, p.b() + 0.05), DARK)
-	_box(self, Vector3(0.5, 0.20, 0.5), Vector3(0, y0 + 0.18, nose + 0.35), TUBE)              # nose
+	_box(_shell, Vector3(0.74, 0.04, 2.3), Vector3(0, y0, -0.25), DARK)
+	_box(_shell, Vector3(0.5, 0.42, 0.62), Vector3(0, y0 + 0.28, p.b() + 0.05), STEEL)          # engine
+	_box(_shell, Vector3(0.7, 0.10, 0.30), Vector3(0, y0 + 0.52, p.b() + 0.05), DARK)
+	_box(_shell, Vector3(0.5, 0.20, 0.5), Vector3(0, y0 + 0.18, nose + 0.35), TUBE)              # nose
 	for s in [-1.0, 1.0]:
 		var base_f := Vector3(0.28 * s, y0, nose)
 		var knee_f := Vector3(0.40 * s, y0 + 0.42, -0.85)
@@ -94,9 +103,9 @@ func _body() -> void:
 		for pair in [[base_f, low_f], [low_f, low_r], [low_r, back], [base_f, knee_f], [knee_f, knee_r], [knee_f, roof_f],
 				[roof_f, roof_r], [roof_r, knee_r], [roof_r, back], [low_f, knee_f], [low_r, knee_r], [knee_r, back]]:
 			_pipe(pair[0], pair[1])
-		_box(self, Vector3(0.36, 0.10, 0.42), Vector3(0.20 * s, y0 + 0.14, 0.18), DARK)      # seats
-		_box(self, Vector3(0.36, 0.56, 0.10), Vector3(0.20 * s, y0 + 0.42, 0.42), DARK)
-		var lamp := _box(self, Vector3(0.16, 0.05, 0.03), Vector3(0.22 * s, y0 + 0.34, tail + 0.02), Color("60100c"))
+		_box(_shell, Vector3(0.36, 0.10, 0.42), Vector3(0.20 * s, y0 + 0.14, 0.18), DARK)      # seats
+		_box(_shell, Vector3(0.36, 0.56, 0.10), Vector3(0.20 * s, y0 + 0.42, 0.42), DARK)
+		var lamp := _box(_shell, Vector3(0.16, 0.05, 0.03), Vector3(0.22 * s, y0 + 0.34, tail + 0.02), Color("60100c"))
 		if _brake_mat == null:
 			_brake_mat = StandardMaterial3D.new()
 			_brake_mat.albedo_color = Color("60100c")
@@ -104,19 +113,23 @@ func _body() -> void:
 		lamp.material_override = _brake_mat
 	for z in [[0.28, 0.0, nose], [0.40, 1.16, -0.10], [0.40, 1.12, 0.52], [0.40, 0.42, -0.85], [0.30, 0.30, tail]]:
 		_pipe(Vector3(-z[0], y0 + z[1], z[2]), Vector3(z[0], y0 + z[1], z[2]))
-	# driver
-	_box(self, Vector3(0.34, 0.44, 0.22), Vector3(-0.20, y0 + 0.42, 0.28), Color("2f5fb0"))
+	# driver: leans from the hips
+	_driver.position = Vector3(0, y0 + 0.15, 0.28)
+	_shell.add_child(_driver)
+	_box(_driver, Vector3(0.34, 0.44, 0.22), Vector3(-0.20, 0.27, 0.0), Color("2f5fb0"))
 	var head := SphereMesh.new()
 	head.radius = 0.14
 	head.height = 0.28
 	var helmet := MeshInstance3D.new()
 	helmet.mesh = head
 	helmet.material_override = _mat(Color("f0f0f0"))
-	helmet.position = Vector3(-0.20, y0 + 0.80, 0.24)
-	add_child(helmet)
+	helmet.position = Vector3(-0.20, 0.65, -0.04)
+	_driver.add_child(helmet)
 	# whip flag, as on every buggy in the dunes
-	_pipe(Vector3(0.36, y0 + 0.4, tail - 0.1), Vector3(0.36, y0 + 2.5, tail + 0.1), 0.008, STEEL)
-	_box(self, Vector3(0.01, 0.22, 0.34), Vector3(0.36, y0 + 2.38, tail + 0.27), Color("ff7a1a"))
+	_flag.position = Vector3(0.36, y0 + 0.4, tail - 0.1)
+	_shell.add_child(_flag)
+	_stretch(_tube(_flag, 0.008, STEEL), Vector3.ZERO, Vector3(0, 2.1, 0.2))
+	_box(_flag, Vector3(0.01, 0.22, 0.34), Vector3(0, 1.98, 0.37), Color("ff7a1a"))
 
 
 func _wheel(i: int) -> void:
@@ -164,6 +177,7 @@ func snap() -> void:
 func remember() -> void:
 	_prev_pos = sim.pos
 	_prev_rot = sim.rot
+	_prev_loose = sim.loose
 	for i in 4:
 		_prev_ext[i] = sim.ext[i]
 
@@ -175,6 +189,12 @@ func rebase(dx: float, dz: float) -> void:
 ## f = position between the previous tick (0) and the current one (1).
 func draw(f: float) -> void:
 	transform = Transform3D(Basis(_prev_rot.slerp(sim.rot, f)), _prev_pos.lerp(sim.pos, f))
+	_shell.position = Vector3(0, _floor0 - sim.p.cg_above_floor, _a0 - sim.p.a())
+	# the driver is thrown about in the belts, the whip bends much further
+	var l := _prev_loose.lerp(sim.loose, f)
+	_driver.rotation = Vector3(l.z * 2.6, 0, -l.x * 2.6)
+	_driver.position.y = _shell_floor() + 0.15 + clampf(l.y, -0.05, 0.08)
+	_flag.rotation = Vector3(l.z * 4.5, 0, -l.x * 4.5)
 	_brake_mat.emission_enabled = sim.brake > 0.05
 	var y0 := -sim.p.cg_height + sim.p.clearance + 0.04
 	for i in 4:
@@ -190,3 +210,8 @@ func draw(f: float) -> void:
 		var top := Vector3(side * 0.36, y0 + 0.62, local.z)
 		_stretch(_links[i][2], inner, top)
 		_stretch(_links[i][3], inner.lerp(top, 0.42), inner.lerp(top, 0.95))
+
+
+## Floor of the frame in the shell.
+func _shell_floor() -> float:
+	return 0.04 - _floor0

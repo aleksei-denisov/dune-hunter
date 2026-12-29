@@ -6,12 +6,14 @@ extends RefCounted
 const SLOTS := ["Моя 1", "Моя 2", "Моя 3"]
 
 var path := "user://setups.json"
+var limits := {}              # key -> [min, max]
 var factory := {}             # key -> value, everything that can be tuned
 var presets := {}
 var data := {"current": {}, "slots": {}}
 
 
-func _init(p: BuggyParams, keys: Array, file := "user://setups.json") -> void:
+func _init(p: BuggyParams, keys: Array, file := "user://setups.json", ranges := {}) -> void:
+	limits = ranges
 	path = file
 	for k in keys:
 		factory[k] = _copy(p.get(k))
@@ -26,7 +28,8 @@ static func _copy(v):
 	return v.duplicate() if v is Array else v
 
 
-## Factory values, then the given ones. Unknown keys and wrong types are skipped.
+## Factory values, then the given ones. Unknown keys and wrong types are skipped,
+## numbers are kept within the limits.
 func apply(p: BuggyParams, setup: Dictionary) -> void:
 	for k in factory:
 		p.set(k, _copy(factory[k]))
@@ -42,7 +45,7 @@ func apply(p: BuggyParams, setup: Dictionary) -> void:
 			if typeof(v) == typeof(want):
 				p.set(k, v)
 		elif v is float or v is int:
-			p.set(k, float(v))
+			p.set(k, clampf(v, limits[k][0], limits[k][1]) if limits.has(k) else float(v))
 
 
 func changed(p: BuggyParams) -> Dictionary:

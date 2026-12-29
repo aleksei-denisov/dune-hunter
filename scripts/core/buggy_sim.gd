@@ -15,6 +15,8 @@ extends RefCounted
 ##     nose, brakes drop it
 ##   * sand: rolling resistance and grip depend on softness; a spinning wheel
 ##     digs itself in, moving on gets it out
+##   * the centre of gravity moves: driver, fuel and engine give under load,
+##     wheels hang down in the air
 ##   * the frame collides with the ground at a set of points (rollovers)
 ##
 ## Units: metres, seconds, newtons, radians. Godot axes: x right, y up, -z
@@ -42,6 +44,9 @@ var rot := Quaternion.IDENTITY
 var vel := Vector3.ZERO       # world
 var ang := Vector3.ZERO       # angular velocity in the body frame
 var basis := Basis.IDENTITY   # from rot
+var loose := Vector3.ZERO     # m the loose masses have moved, body frame
+var loose_vel := Vector3.ZERO
+var cg_shift := Vector3.ZERO  # m, true centre of gravity from the one at rest, body frame
 
 # --- wheels: 0 FL, 1 FR, 2 RL, 3 RR ---
 var omega := PackedFloat64Array([0, 0, 0, 0])     # rad/s
@@ -135,7 +140,7 @@ func _init(params: BuggyParams, on: Ground) -> void:
 func rebuild() -> void:
 	_xpeak = _peak_input()
 	_sprung = p.mass - 2.0 * (p.unsprung_front + p.unsprung_rear)
-	_body_inertia = Vector3(p.inertia_pitch, p.inertia_yaw, p.inertia_roll)
+	_body_inertia = Vector3(p.gyration_pitch * p.gyration_pitch, p.gyration_yaw * p.gyration_yaw, p.gyration_roll * p.gyration_roll) * p.mass
 	var half := p.track_width * 0.5
 	for i in 4:
 		var front := i < 2
@@ -205,6 +210,9 @@ func place(x: float, z: float, heading: float, drop := 0.0) -> void:
 	pos = Vector3(0, high, 0) + n * p.cg_height + Vector3(0, drop, 0)
 	vel = Vector3.ZERO
 	ang = Vector3.ZERO
+	loose = Vector3.ZERO
+	loose_vel = Vector3.ZERO
+	cg_shift = Vector3.ZERO
 	gear = 1
 	rpm = p.idle_rpm
 	tc_factor = 1.0
@@ -378,7 +386,7 @@ func _update_gearbox(h: float, wheel_rpm: float) -> void:
 		# spinning wheels alone are no reason to shift up: the road speed must
 		# be able to hold the next gear, or the engine bogs when they grip again
 		var road_rpm := absf(vx) / p.radius_rear * 60.0 / TAU
-		if road_rpm * float(p.gears[gear]) * p.final_drive > 0.8 * minf(p.shift_down_rpm, 0.75 * p.shift_up_rpm * float(p.gears[gear]) / float(p.gears[gear - 1])):
+		if road_rpm * float(p.gears[gear]) * p.final_drive > 1.05 * minf(p.shift_down_rpm, 0.75 * p.shift_up_rpm * float(p.gears[gear]) / float(p.gears[gear - 1])):
 			gear += 1
 			_shift_timer = p.shift_time
 	elif gear > 1 and engine_rpm < minf(p.shift_down_rpm, 0.75 * p.shift_up_rpm * float(p.gears[gear - 1]) / float(p.gears[gear - 2])):
@@ -389,6 +397,26 @@ func _update_gearbox(h: float, wheel_rpm: float) -> void:
 func _driven(i: int) -> bool:
 	var df := p.drive_front_share()
 	return (df > 0.0) if i < 2 else (df < 1.0)
+
+
+## Loose masses on their springs: they stay behind when the body speeds up, sink under
+## load and float up in free fall. Returns the acceleration this takes from the body.
+func _move_loose(felt: Vector3, h: float) -> Vector3:
+	var w := TAU * p.loose_freq
+	var acc := Vector3(0, G, 0) - felt - loose_vel * (2.0 * p.loose_damping * w) - loose * (w * w)
+	loose_vel += acc * h
+	loose += loose_vel * h
+	if loose.length() > p.loose_reach:       # belts and tank walls
+		var n := loose.normalized()
+		var out := maxf(loose_vel.dot(n), 0.0)
+		loose = n * p.loose_reach
+		loose_vel -= n * out
+		acc -= n * (out / h)
+	var share := p.loose_mass / p.mass
+	cg_shift = loose * share
+	for i in 4:
+		cg_shift.y -= (ext[i] - _rest[i]) * _mu_hub[i] / p.mass
+	return basis * acc.limit_length(60.0) * share
 
 
 # --- step -----------------------------------------------------------------------
@@ -636,7 +664,10 @@ func _substep(h: float) -> void:
 	# along the struts only the sprung mass moves, across them the wheels come along
 	var ext_up := f_ext.dot(up)
 	var a := up * ((f_up + ext_up) / _sprung) + (f_ext - up * ext_up) / p.mass
-	accel = accel.lerp(a * basis, clampf(h / 0.04, 0.0, 1.0))
+	var felt := a * basis
+	accel = accel.lerp(felt, clampf(h / 0.04, 0.0, 1.0))
+	a -= _move_loose(felt, h)
+	torque -= (basis * cg_shift).cross(f_ext + up * f_up)     # the same forces about the true centre
 	vel += (a + Vector3(0, -G, 0)) * h
 	pos += vel * h
 	var t_b := torque * basis

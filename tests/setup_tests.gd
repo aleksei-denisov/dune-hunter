@@ -50,8 +50,9 @@ class Split extends Ground:
 
 ## The left wheels hang over a trench.
 class Trench extends Ground:
+	var deep := 0.0
 	func height(x: float, _z: float) -> float:
-		return -3.0 if x < -0.55 else 0.0
+		return -deep if x < -0.55 else 0.0
 
 
 func _steer() -> void:
@@ -111,6 +112,8 @@ func _steer() -> void:
 func _pull(p: BuggyParams, g: Ground, on := true, time := 3.0, gas := 0.6) -> Dictionary:
 	var s := car(p, g)
 	s.diff_on = [on, on, on]
+	if g is Trench:       # opens under a buggy that already stands
+		g.deep = 3.0
 	var dw := 0.0
 	var axles := 0.0
 	for i in int(time / DT):
@@ -259,7 +262,7 @@ func _live() -> void:
 	var file := "user://test_setups.json"
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(file))
 	var p := params()
-	var a := SetupStore.new(p, Garage.keys(), file)
+	var a := SetupStore.new(p, Garage.keys(), file, Garage.limits())
 	p.boost_bar = 0.8
 	p.gears.append(0.9)
 	p.rear_diff = "torsen"
@@ -267,14 +270,14 @@ func _live() -> void:
 	a.keep_current(p)
 	a.save_slot("Моя 2", p)
 	var q := params()
-	var b := SetupStore.new(q, Garage.keys(), file)
+	var b := SetupStore.new(q, Garage.keys(), file, Garage.limits())
 	b.load_current(q)
 	check(q.boost_bar == 0.8 and q.gears.size() == 5 and q.rear_diff == "torsen" and not q.real_steering, "settings survive a restart")
 	check(b.find("Моя 1") == null and b.find("Моя 2") != null, "own slots")
 	b.apply(q, {})
 	check(q.gears.size() == 4 and b.changed(q).is_empty(), "back to factory")
 	b.apply(q, {"gears": "x", "mass": 5, "clearance": "y", "redline": 7000})
-	check(q.gears.size() == 4 and q.mass == 780 and q.clearance == 0.4 and q.redline == 7000, "damaged values are skipped")
+	check(q.gears.size() == 4 and q.mass == 450 and q.clearance == 0.4 and q.redline == 7000, "damaged values are skipped, impossible ones brought into range")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(file))
 	# start on firm level sand, as the game does: rear drive cannot leave a soft slope
 	var field := DuneField.new()
