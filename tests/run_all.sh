@@ -7,6 +7,10 @@ for g in car sand world dunes; do
 	"$GODOT" --headless --path . --script res://tests/run_tests.gd -- $g > "$out/$g" 2>&1 &
 	pids="$pids $!"
 done
+for g in steer diffs engine live fuzz; do
+	"$GODOT" --headless --path . --script res://tests/setup_tests.gd -- $g > "$out/setup_$g" 2>&1 &
+	pids="$pids $!"
+done
 "$GODOT" --headless --fixed-fps 60 --path . --script res://tests/game_check.gd > "$out/game" 2>&1 &
 pids="$pids $!"
 bad=0

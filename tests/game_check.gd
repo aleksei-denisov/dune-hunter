@@ -48,6 +48,9 @@ func wait(frames: int) -> void:
 func _run() -> void:
 	print("Game with keys")
 	main = load("res://scenes/main.tscn").instantiate()
+	var file := ProjectSettings.globalize_path("user://test_game_setups.json")
+	DirAccess.remove_absolute(file)
+	main.setups_file = "user://test_game_setups.json"     # leave the player's own setup alone
 	root.add_child(main)
 	var guard := 0
 	while main.terrain.ready_ratio() < 1.0 and guard < 60000:
@@ -75,6 +78,30 @@ func _run() -> void:
 	key(KEY_W, false)
 	await tap(KEY_4)
 	check(sim.p.drivetrain == "AWD", "4 switches to AWD")
+	await tap(KEY_2)
+	check(not sim.diff_on[1] and sim.diff_on[0], "2 switches the centre lock off")
+	await tap(KEY_2)
+	await tap(KEY_G)
+	check(not sim.p.real_steering, "G switches the steering helper on")
+	await tap(KEY_G)
+	await tap(KEY_TAB)
+	var garage: Garage = main.garage
+	check(garage.visible, "Tab opens the setup window")
+	var sliders := garage.find_children("*", "HSlider", true, false)
+	sliders[0].value = 0.5
+	check(absf(sim.p.clearance - 0.5) < 0.001, "clearance slider reaches the buggy")
+	check(sliders.size() == Garage.keys().size() - 6 + 6, "%d sliders" % sliders.size())
+	garage._gear_count(1)
+	check(sim.p.gears.size() == 5, "a gear is added")
+	garage._setups.select(1)
+	garage._load_setup()
+	check(sim.p.rear_diff == "locked" and sim.p.gears.size() == 4 and absf(sliders[0].value - 0.32) < 0.001, "a ready-made setup is applied and shown")
+	await wait(60)
+	check(FileAccess.file_exists("user://test_game_setups.json"), "and kept for the next start")
+	garage._setups.select(0)
+	garage._load_setup()
+	await tap(KEY_TAB)
+	check(not garage.visible, "Tab closes it")
 	await tap(KEY_T)
 	check(sim.tc, "T switches traction control")
 	await tap(KEY_M)
@@ -126,5 +153,6 @@ func _run() -> void:
 	for i in 10:
 		await process_frame
 		OS.delay_msec(50)
+	DirAccess.remove_absolute(file)
 	print("FAILURES: %d" % failures)
 	quit(1 if failures > 0 else 0)

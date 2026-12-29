@@ -10,16 +10,18 @@ var _loops := {}
 var _shots := {}
 var _rpm := 950.0
 var _gear := 1
+var _pressure := 0.0
+var _loaded := false
 
 
 func _init() -> void:
-	var names := ["grass", "wind"]
+	var names := ["grass", "wind", "turbo"]
 	for a in ANCHORS:
 		names.append("flat4_%d_drive" % a)
 		names.append("flat4_%d_coast" % a)
 	for n in names:
 		_loops[n] = _player(n)
-	for n in ["impact", "shift"]:
+	for n in ["impact", "shift", "vent"]:
 		_shots[n] = _player(n)
 
 
@@ -76,6 +78,14 @@ func update(sim: BuggySim, dt: float) -> void:
 	var v := sim.speed()
 	_loop("grass", contact * (0.24 * smoothstep(0.3, 16.0, v) + 0.16 * smoothstep(1.0, 10.0, slip)), 0.6 + v / 60.0 + slip / 60.0)
 	_loop("wind", 0.24 * smoothstep(6.0, 45.0, v), 0.7 + v / 70.0)
+	_loop("turbo", 0.09 * minf(sim.boost, 2.0) * (0.3 + 0.7 * rev), 0.5 + 0.4 * sim.boost + 0.4 * rev)
+	# lifting off with the turbo spun up opens the vent
+	_pressure = maxf(sim.boost, _pressure - dt * 2.5)
+	if _pressure > 0.25 and sim.throttle < 0.3 and _loaded:
+		shot("vent", minf(0.38, 0.25 * _pressure), 0.9 + 0.2 * rev)
+		_loaded = false
+	elif sim.throttle > 0.7:
+		_loaded = true
 	if sim.gear != _gear:
 		_gear = sim.gear
 		shot("shift", 0.22, 1.0)

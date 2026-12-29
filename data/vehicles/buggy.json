@@ -9,7 +9,7 @@
   "unsprung_rear": 38,
   "wheelbase": 2.75,
   "front_weight": 0.42,
-  "cg_height": 0.62,
+  "cg_above_floor": 0.22,
   "clearance": 0.40,
   "track_width": 1.75,
   "inertia_pitch": 620,
@@ -33,11 +33,11 @@
   "anti_roll_front": 3500,
   "anti_roll_rear": 1200,
 
-  "torque_curve": [[1000, 140], [2500, 195], [4000, 225], [5500, 215], [6800, 175]],
+  "max_torque": 225,
+  "torque_rpm": 4000,
+  "max_power_hp": 166,
   "idle_rpm": 950,
   "redline": 6800,
-  "shift_up_rpm": 6300,
-  "shift_down_rpm": 2900,
   "gears": [3.0, 2.05, 1.5, 1.15],
   "final_drive": 4.6,
   "reverse_ratio": 3.2,
@@ -45,6 +45,8 @@
   "engine_inertia": 0.12,
   "wheel_inertia_front": 1.3,
   "wheel_inertia_rear": 2.2,
+  "front_diff": "open",
+  "center_diff": "viscous",
   "rear_diff": "lsd",
   "lsd_preload": 80,
   "lsd_power": 0.45,
@@ -63,5 +65,5 @@
 
   "drag_cda": 1.4,
   "max_steer": 0.60,
-  "steer_rate": 3.5
+  "steer_rate": 7.0
 }

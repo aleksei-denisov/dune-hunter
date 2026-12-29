@@ -1,0 +1,25 @@
+{
+  "Заводская": {},
+  "Дрифт": {
+    "max_torque": 300, "max_power_hp": 260, "clearance": 0.32,
+    "spring_front": 12000, "spring_rear": 15000,
+    "anti_roll_front": 2500, "anti_roll_rear": 7000,
+    "rear_diff": "locked", "max_steer": 0.79, "hand_speed": 2.2, "caster_trail": 0.05,
+    "tire_mu_front": 0.92, "tire_mu_rear": 0.84
+  },
+  "Прыжки": {
+    "clearance": 0.50, "travel_front": 0.65, "travel_rear": 0.75,
+    "spring_front": 9500, "spring_rear": 12000,
+    "damper_bump_front": 1400, "damper_bump_rear": 1800,
+    "damper_rebound_front": 1900, "damper_rebound_rear": 2500, "bypass_gain": 3.6
+  },
+  "Подъёмы": {
+    "drivetrain": "AWD", "max_torque": 320, "torque_rpm": 3000, "final_drive": 5.6,
+    "front_diff": "torsen", "center_diff": "locked", "rear_diff": "locked", "clearance": 0.45
+  },
+  "Турбо": {
+    "drivetrain": "AWD", "max_torque": 280, "torque_rpm": 4500, "max_power_hp": 240, "redline": 7600,
+    "boost_bar": 1.0, "boost_spool": 3200, "boost_lag": 0.45, "final_drive": 4.2,
+    "front_diff": "lsd", "center_diff": "lsd", "rear_diff": "lsd"
+  }
+}

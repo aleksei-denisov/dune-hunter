@@ -12,6 +12,9 @@ var effects: SandEffects
 var sound: BuggySound
 var hud: Hud
 var camera: Camera3D
+var garage: Garage
+var setups_file := "user://setups.json"
+var wheel := SteeringWheel.new()
 var cam_mode := 0
 var _steer := 0.0
 var _cam_dir := Vector3.FORWARD
@@ -19,6 +22,7 @@ var _cam_y := 0.0
 var _shake := 0.0
 # self-check: DH_SHOT=file.png DH_TIME=8 DH_CAM=0 DH_AT=x,z drives by itself and saves a picture
 var _shot := OS.get_environment("DH_SHOT")
+# DH_GARAGE=tab opens the setup window and saves it as file.png.garage.png
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
 var _time := 0.0
 var _frames := 0
@@ -28,6 +32,12 @@ var _worst := 0.0
 func _ready() -> void:
 	field = DuneField.new()
 	sim = BuggySim.new(BuggyParams.load_json("res://data/vehicles/buggy.json"), field)
+	var store := SetupStore.new(sim.p, Garage.keys(), setups_file if not _auto else "user://setups_auto.json")
+	store.load_current(sim.p)
+	sim.rebuild()
+	garage = Garage.new(sim, store)
+	garage.window_input.connect(_keys)
+	add_child(garage)
 	_light()
 	terrain = Terrain.new(field)
 	add_child(terrain)
@@ -44,6 +54,9 @@ func _ready() -> void:
 	add_child(layer)
 	hud = Hud.new(sim)
 	layer.add_child(hud)
+	if OS.get_environment("DH_GARAGE") != "":
+		garage.show()
+		garage.find_children("*", "TabContainer", true, false)[0].current_tab = int(OS.get_environment("DH_GARAGE"))
 	cam_mode = int(OS.get_environment("DH_CAM"))
 	var at := OS.get_environment("DH_AT").split_floats(",")
 	if at.size() == 2:
@@ -107,6 +120,8 @@ func _place(x: float, z: float, heading: float) -> void:
 	terrain.rebase(0, 0)
 	effects._rut_node.position = Vector3(-sim.origin_x, 0, -sim.origin_z)
 	effects._last = [null, null, null, null]
+	wheel.reset()
+	_steer = 0.0
 	view.snap()
 	_cam_dir = -sim.basis.z
 	_cam_y = sim.pos.y
@@ -149,7 +164,14 @@ func _physics_process(dt: float) -> void:
 	sim.handbrake = hand
 	view.remember()
 	var before := sim.pos
-	sim.step(dt, gas, stop, HandSteer.angle(sim, steer_in))
+	var angle := 0.0
+	if sim.p.real_steering and not _auto:
+		# hands on the wheel only while a key or the stick is used
+		var stick_used := steer_in != _steer
+		angle = wheel.update(sim, steer_in if stick_used else turn, not stick_used, dt)
+	else:
+		angle = HandSteer.angle(sim, steer_in)
+	sim.step(dt, gas, stop, angle)
 	hud.distance += (sim.pos - before).length()
 	if sim.landing > 2.0:
 		_shake = minf(sim.landing * 0.018, 0.2)
@@ -182,6 +204,8 @@ func _process(dt: float) -> void:
 		_shot = ""
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(path)
+		if garage.visible:
+			garage.get_texture().get_image().save_png(path + ".garage.png")
 		print("SHOT %s  %.0f m, %.0f km/h, fps %.0f, worst frame %.0f ms, tiles %d (%.0f%% ready)" % [path, hud.distance, sim.vx * 3.6,
 				_frames / maxf(_time - 4.0, 0.01), _worst * 1000.0, terrain._tiles.size(), terrain.ready_ratio() * 100.0])
 		get_tree().quit()
@@ -218,6 +242,30 @@ func _key(k: Key) -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	_keys(event)
+
+
+func _toggle_garage() -> void:
+	if garage.visible:
+		garage.hide()
+		return
+	garage.refresh()
+	# beside the game if the screen has room, so both can be seen
+	var main_window := get_window()
+	var screen := DisplayServer.screen_get_usable_rect(main_window.current_screen)
+	garage.size.y = mini(760, screen.size.y - 60)
+	var x := main_window.position.x + main_window.size.x + 8
+	garage.position = Vector2i(clampi(x, screen.position.x, maxi(screen.end.x - garage.size.x, screen.position.x)),
+			clampi(main_window.position.y, screen.position.y + 30, maxi(screen.end.y - garage.size.y, screen.position.y + 30)))
+	garage.show()
+
+
+func _toggle_diff(i: int) -> void:
+	sim.diff_on[i] = not sim.diff_on[i]
+
+
+## Also gets the keys pressed while the setup window is in front.
+func _keys(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
 			KEY_R: _place(sim.world_x(), sim.world_z(), sim.heading())
@@ -225,7 +273,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_M: _toggle_gearbox()
 			KEY_E: sim.shift_up()
 			KEY_Q: sim.shift_down()
-			KEY_4: sim.p.drivetrain = "AWD" if sim.p.drivetrain == "RWD" else "RWD"
+			KEY_TAB: _toggle_garage()
+			KEY_1: _toggle_diff(0)
+			KEY_2: _toggle_diff(1)
+			KEY_3: _toggle_diff(2)
+			KEY_4:
+				sim.p.drivetrain = "AWD" if sim.p.drivetrain == "RWD" else "RWD"
+				garage.touch()
+			KEY_G:
+				sim.p.real_steering = not sim.p.real_steering
+				garage.touch()
 			KEY_T: sim.tc = not sim.tc
 			KEY_B: sim.abs_on = not sim.abs_on
 			KEY_H: hud.telemetry = not hud.telemetry
@@ -236,6 +293,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		match event.button_index:
 			JOY_BUTTON_Y: cam_mode = (cam_mode + 1) % CAMERAS.size()
 			JOY_BUTTON_B: _place(sim.world_x(), sim.world_z(), sim.heading())
+			JOY_BUTTON_BACK: _toggle_garage()
+			JOY_BUTTON_DPAD_LEFT: _toggle_diff(0)
+			JOY_BUTTON_DPAD_UP: _toggle_diff(1)
+			JOY_BUTTON_DPAD_RIGHT: _toggle_diff(2)
 			JOY_BUTTON_X: _toggle_gearbox()
 			JOY_BUTTON_RIGHT_SHOULDER: sim.shift_up()
 			JOY_BUTTON_LEFT_SHOULDER: sim.shift_down()

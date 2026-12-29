@@ -73,6 +73,8 @@ var clutch_slipping := false
 var tc := false               # traction control
 var abs_on := true
 var tc_factor := 1.0
+var boost := 0.0              # bar
+var diff_on := [true, true, true]   # front, centre, rear: false = works as an open one
 var _shift_timer := 0.0
 var _shift_request := 0
 
@@ -100,6 +102,7 @@ var _mu0 := PackedFloat64Array()      # tyre grip
 var _inertia := PackedFloat64Array()  # wheel spin
 var _apeak := PackedFloat64Array()
 var _static_load := PackedFloat64Array()
+var _rest := PackedFloat64Array()    # extension at rest
 var _sprung := 1.0
 var _body_inertia := Vector3.ONE
 var _xpeak := 1.0
@@ -114,6 +117,20 @@ func _init(params: BuggyParams, on: Ground) -> void:
 	p = params
 	ground = on
 	rpm = p.idle_rpm
+	_mount.resize(4)
+	_plane_p.resize(4)
+	_plane_n.resize(4)
+	_plane_n.fill(Vector3.UP)
+	for a in [radius, travel, _spring, _preload, _bump, _rebound, _mu_hub, _mu0, _inertia, _apeak, _static_load, _rest]:
+		a.resize(4)
+	rebuild()
+	for i in 4:
+		ext[i] = _rest[i]
+
+
+## Take over changed parameters, also while driving. Wheels stay where they are,
+## so more clearance or stiffer springs push the body up as they would for real.
+func rebuild() -> void:
 	_xpeak = _peak_input()
 	_sprung = p.mass - 2.0 * (p.unsprung_front + p.unsprung_rear)
 	_body_inertia = Vector3(p.inertia_pitch, p.inertia_yaw, p.inertia_roll)
@@ -125,25 +142,27 @@ func _init(params: BuggyParams, on: Ground) -> void:
 		var tr := p.travel_front if front else p.travel_rear
 		var mu := p.unsprung_front if front else p.unsprung_rear
 		var load_n := p.mass * G * (p.front_weight if front else 1.0 - p.front_weight) * 0.5
-		var pre := 150.0
-		var sag := (load_n - mu * G - pre) / k
-		var squash := load_n / p.tyre_stiffness
-		radius.append(r)
-		travel.append(tr)
-		_spring.append(k)
-		_preload.append(pre)
-		_bump.append(p.damper_bump_front if front else p.damper_bump_rear)
-		_rebound.append(p.damper_rebound_front if front else p.damper_rebound_rear)
-		_mu_hub.append(mu)
-		_mu0.append(p.tire_mu_front if front else p.tire_mu_rear)
-		_inertia.append(p.wheel_inertia_front if front else p.wheel_inertia_rear)
-		_apeak.append(p.tire_alpha_peak_front if front else p.tire_alpha_peak_rear)
-		_static_load.append(load_n)
+		# soft springs are wound up so that the buggy never sits on its bump stops
+		var pre := maxf(150.0, load_n - mu * G - 0.75 * k * tr)
+		var sag := maxf((load_n - mu * G - pre) / k, 0.0)
 		var rest := tr - sag
-		ext[i] = rest
-		_mount.append(Vector3(half if i % 2 == 1 else -half, r - squash - p.cg_height + rest, -p.a() if front else p.b()))
-		_plane_p.append(Vector3.ZERO)
-		_plane_n.append(Vector3.UP)
+		radius[i] = r
+		travel[i] = tr
+		_spring[i] = k
+		_preload[i] = pre
+		_bump[i] = p.damper_bump_front if front else p.damper_bump_rear
+		_rebound[i] = p.damper_rebound_front if front else p.damper_rebound_rear
+		_mu_hub[i] = mu
+		_mu0[i] = p.tire_mu_front if front else p.tire_mu_rear
+		_inertia[i] = p.wheel_inertia_front if front else p.wheel_inertia_rear
+		_apeak[i] = p.tire_alpha_peak_front if front else p.tire_alpha_peak_rear
+		_static_load[i] = load_n
+		_rest[i] = rest
+		var was := _mount[i].y
+		_mount[i] = Vector3(half if i % 2 == 1 else -half, r - load_n / p.tyre_stiffness - p.cg_height + rest, -p.a() if front else p.b())
+		ext[i] = clampf(ext[i] + _mount[i].y - was, 0.0, tr)
+	gear = mini(gear, p.gears.size())
+	_frame_points.clear()
 	var floor_y := -p.cg_height + p.clearance
 	for x in [-0.38, 0.38]:
 		_frame_points.append(Vector3(x, floor_y + 0.12, -p.a() - 0.42))   # nose
@@ -155,7 +174,7 @@ func _init(params: BuggyParams, on: Ground) -> void:
 		_frame_points.append(Vector3(x * 1.3, 0.92, 0.65))
 	for i in 4:   # outer faces of the wheels, for when it lies on its side
 		var side := 1.0 if i % 2 == 1 else -1.0
-		_frame_points.append(Vector3(side * (half + 0.13), _mount[i].y - ext[i] + 0.1, _mount[i].z))
+		_frame_points.append(Vector3(side * (half + 0.13), _mount[i].y - _rest[i] + 0.1, _mount[i].z))
 	_frame_plane.resize(_frame_points.size())
 
 
@@ -173,7 +192,7 @@ func place(x: float, z: float, heading: float, drop := 0.0) -> void:
 	rot = basis.get_rotation_quaternion()
 	var high := ground.height(x, z)
 	for i in 4:
-		ext[i] = _mount[i].y + p.cg_height - radius[i] + _static_load[i] / p.tyre_stiffness
+		ext[i] = _rest[i]
 		var c := basis * _hub_local(i)
 		# do not start with a wheel buried in a bump
 		high = maxf(high, ground.height(x + c.x, z + c.z) - (basis * Vector3(c.x, 0, c.z)).y)
@@ -187,6 +206,7 @@ func place(x: float, z: float, heading: float, drop := 0.0) -> void:
 	gear = 1
 	rpm = p.idle_rpm
 	tc_factor = 1.0
+	boost = 0.0
 	throttle = 0.0
 	steer = 0.0
 	_shift_timer = 0.0
@@ -356,10 +376,10 @@ func _update_gearbox(h: float, wheel_rpm: float) -> void:
 		# spinning wheels alone are no reason to shift up: the road speed must
 		# be able to hold the next gear, or the engine bogs when they grip again
 		var road_rpm := absf(vx) / p.radius_rear * 60.0 / TAU
-		if road_rpm * float(p.gears[gear]) * p.final_drive > p.shift_down_rpm * 0.8:
+		if road_rpm * float(p.gears[gear]) * p.final_drive > 0.8 * minf(p.shift_down_rpm, 0.75 * p.shift_up_rpm * float(p.gears[gear]) / float(p.gears[gear - 1])):
 			gear += 1
 			_shift_timer = p.shift_time
-	elif engine_rpm < p.shift_down_rpm and gear > 1:
+	elif gear > 1 and engine_rpm < minf(p.shift_down_rpm, 0.75 * p.shift_up_rpm * float(p.gears[gear - 1]) / float(p.gears[gear - 2])):
 		gear -= 1
 		_shift_timer = p.shift_time * 0.5
 
@@ -377,6 +397,8 @@ func step(dt: float, throttle_in: float, brake_in: float, steer_in: float) -> vo
 	throttle = move_toward(throttle, thr, dt * (4.0 if thr > throttle else 9.0))
 	brake = clampf(brake_in, 0.0, 1.0)
 	steer = move_toward(steer, clampf(steer_in, -p.max_steer, p.max_steer), p.steer_rate * dt)
+	var spool := p.boost_target(rpm, throttle)
+	boost = lerpf(boost, spool, 1.0 - exp(-dt / maxf(p.boost_lag * (1.0 if spool > boost else 0.4), 0.02)))
 	_probe_ground(dt)
 	var h := dt / SUBSTEPS
 	frame_contact = 0.0
@@ -430,6 +452,7 @@ func _substep(h: float) -> void:
 			c = _bump[i] * lerpf(1.0, p.bypass_gain, smoothstep(0.55, 0.95, comp / travel[i]))
 		else:
 			c = _rebound[i]
+		c = minf(c, 0.7 * _mu_hub[i] / h)   # the most an explicit step can take
 		var f := _preload[i] + _spring[i] * comp + c * closing
 		var into := p.bump_stop_length - ext[i]
 		if into > 0.0:
@@ -477,11 +500,13 @@ func _substep(h: float) -> void:
 		alpha[i] = atan2(v.dot(side_w[i]), maxf(absf(vl[i]), V_MIN))
 
 	# --- drivetrain: engine, clutch, gearbox (CarSim4) ---
+	# smaller front wheels turn faster: the front final drive makes up for it
+	var front_ratio := p.radius_front / p.radius_rear
 	var n_driven := 2.0 if df <= 0.0 or df >= 1.0 else 4.0
 	var w_sum := 0.0
 	for i in 4:
 		if _driven(i):
-			w_sum += omega[i]
+			w_sum += omega[i] * (front_ratio if i < 2 else 1.0)
 	var wheel_rpm := absf(w_sum / n_driven) * 60.0 / TAU
 	var clutch_open := handbrake > 0.3
 	if not clutch_open:
@@ -498,17 +523,17 @@ func _substep(h: float) -> void:
 		rpm = lerpf(rpm, p.idle_rpm + thr * (p.redline - p.idle_rpm - 500.0), 0.02)
 	elif shifting():
 		rpm = lerpf(rpm, maxf(p.idle_rpm, input_rpm), 0.02)
-	elif input_rpm < p.clutch_rpm and (thr > 0.05 or input_rpm < p.idle_rpm):
+	elif input_rpm < minf(p.clutch_rpm, p.redline * 0.45) and (thr > 0.05 or input_rpm < p.idle_rpm):
 		# the auto clutch slips, the engine is held near the bite point
 		clutch_slipping = true
-		rpm = lerpf(rpm, maxf(lerpf(p.idle_rpm, p.clutch_rpm, thr), input_rpm), 0.05)
-		engine_torque = p.engine_torque(rpm) * thr * clampf(thr * 1.5, 0.0, 1.0)
+		rpm = lerpf(rpm, maxf(lerpf(p.idle_rpm, minf(p.clutch_rpm, p.redline * 0.45), thr), input_rpm), 0.05)
+		engine_torque = p.engine_torque(rpm) * p.boost_factor(boost) * thr * clampf(thr * 1.5, 0.0, 1.0)
 	else:
 		rpm = clampf(input_rpm, p.idle_rpm, p.redline + 300.0)
 		if input_rpm >= p.redline:
 			engine_torque = -p.engine_brake
 		elif thr > 0.01:
-			engine_torque = p.engine_torque(rpm) * thr
+			engine_torque = p.engine_torque(rpm) * p.boost_factor(boost) * thr
 		else:
 			engine_torque = -p.engine_brake * clampf(input_rpm / p.redline, 0.0, 1.0)
 		extra_inertia = p.engine_inertia * ratio * ratio / n_driven
@@ -518,7 +543,7 @@ func _substep(h: float) -> void:
 	var w_old := omega.duplicate()
 	var hold := 0.35 if throttle < 0.03 and vel.length() < 0.7 else 0.0   # does not creep when parked
 	for i in 4:
-		var share := (df if i < 2 else 1.0 - df) * 0.5
+		var share := (df * front_ratio if i < 2 else 1.0 - df) * 0.5
 		var pedal := maxf(brake, hold) * p.brake_force * radius[i] * 0.5 * (p.brake_bias_front if i < 2 else 1.0 - p.brake_bias_front)
 		if abs_on and brake > 0.05 and absf(vl[i]) > 2.0:
 			if kappa[i] < -p.tire_kappa_peak * 1.25:
@@ -540,8 +565,12 @@ func _substep(h: float) -> void:
 		var w_free := (inertia * w0 + h * (axle_torque * share - radius[i] * f0 + radius[i] * slope * w0)) / (inertia + h * radius[i] * slope)
 		var dw := t_brake * h / inertia
 		omega[i] = 0.0 if absf(w_free) <= dw else w_free - signf(w_free) * dw
-	_diff(0, 1, p.front_diff, axle_torque * df, h, extra_inertia)
-	_diff(2, 3, p.rear_diff, axle_torque * (1.0 - df), h, extra_inertia)
+	if n_driven == 4.0 and diff_on[1]:
+		_center(axle_torque, front_ratio, h, extra_inertia)
+	if diff_on[0]:
+		_diff(0, 1, p.front_diff, axle_torque * df * front_ratio, h, extra_inertia)
+	if diff_on[2]:
+		_diff(2, 3, p.rear_diff, axle_torque * (1.0 - df), h, extra_inertia)
 
 	# --- forces on the body and the hubs ---
 	var f_up := 0.0                 # along the struts, carried by the sprung mass
@@ -632,18 +661,49 @@ func _substep(h: float) -> void:
 		tc_factor = 1.0
 
 
-## open: no coupling; locked: one speed; lsd: a friction clutch moves up to
-## preload + share of the input torque from the faster to the slower wheel.
+## The torque a differential can move from its faster to its slower side.
+##   lsd      friction clutches: preload + share of the torque going through
+##   torsen   worm gears: the slower side gets up to `torsen_bias` times the
+##            torque of the faster one, so little helps with a wheel in the air
+##   viscous  fluid: grows with the difference in speed
+##   locked   whatever it takes
+func _lock_torque(kind: String, t_in: float, dw: float) -> float:
+	match kind:
+		"locked":
+			return INF
+		"lsd":
+			return p.lsd_preload + (p.lsd_power if t_in * (1.0 if gear >= 0 else -1.0) >= 0.0 else p.lsd_coast) * absf(t_in)
+		"torsen":
+			return 12.0 + 0.5 * absf(t_in) * (p.torsen_bias - 1.0) / (p.torsen_bias + 1.0)
+		"viscous":
+			return p.viscous_rate * absf(dw)
+	return 0.0
+
+
+## Between the two wheels of an axle.
 func _diff(l: int, r: int, kind: String, t_in: float, h: float, extra_inertia: float) -> void:
 	if kind == "open" or not _driven(l):
 		return
 	var inertia := _inertia[l] + extra_inertia
-	var t_eq := (omega[l] - omega[r]) * inertia / (2.0 * h)
-	if kind == "lsd":
-		var lock := p.lsd_preload + (p.lsd_power if t_in >= 0.0 else p.lsd_coast) * absf(t_in)
-		t_eq = clampf(t_eq, -lock, lock)
-	omega[l] -= t_eq * h / inertia
-	omega[r] += t_eq * h / inertia
+	var dw := omega[l] - omega[r]
+	var lock := _lock_torque(kind, t_in, dw)
+	var t := clampf(dw * inertia / (2.0 * h), -lock, lock)
+	omega[l] -= t * h / inertia
+	omega[r] += t * h / inertia
+
+
+## Between the front and the rear axle, at the propeller shaft.
+func _center(t_in: float, front_ratio: float, h: float, extra_inertia: float) -> void:
+	if p.center_diff == "open":
+		return
+	var j_f := 2.0 * (_inertia[0] + extra_inertia) / (front_ratio * front_ratio)
+	var j_r := 2.0 * (_inertia[2] + extra_inertia)
+	var dw := (omega[0] + omega[1]) * 0.5 * front_ratio - (omega[2] + omega[3]) * 0.5
+	var lock := _lock_torque(p.center_diff, t_in, dw)
+	var t := clampf(dw / (h * (1.0 / j_f + 1.0 / j_r)), -lock, lock)
+	for i in 2:
+		omega[i] -= t * h / j_f / front_ratio
+		omega[i + 2] += t * h / j_r
 
 
 func _measure() -> void:

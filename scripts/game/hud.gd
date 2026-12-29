@@ -2,6 +2,8 @@ class_name Hud
 extends Control
 ## Speed, gear and revs, plus a live view of what every wheel is doing.
 
+const LOCKS := {"open": "открытый", "lsd": "LSD", "torsen": "торсен", "viscous": "вязкостная", "locked": "жёсткая"}
+
 var sim: BuggySim
 var telemetry := true
 var help := 12.0              # s the key list stays on screen
@@ -45,6 +47,10 @@ func _draw() -> void:
 	var rev := clampf(sim.rpm / sim.p.redline, 0.0, 1.0)
 	draw_rect(Rect2(w - 250, h - 46, 222, 14), Color(0, 0, 0, 0.45))
 	draw_rect(Rect2(w - 250, h - 46, 222 * rev, 14), Color("ff4a30") if rev > 0.92 else Color("ffd24a"))
+	if sim.p.boost_bar > 0.0:
+		_text(Vector2(w - 330, h - 52), "%.1f бар" % sim.boost, 14, Color("8fd0ff"), HORIZONTAL_ALIGNMENT_LEFT)
+	_diffs(Vector2(w - 330, h - 172))
+	_steering(Vector2(w * 0.5, h - 30))
 	var flags := "%s   TC %s   ABS %s   %s" % [sim.p.drivetrain, "вкл" if sim.tc else "выкл", "вкл" if sim.abs_on else "выкл", "РУЧНАЯ" if sim.manual_gears else "АВТОМАТ"]
 	_text(Vector2(w - 330, h - 14), flags, 14, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 302)
 	if _air_show > 0.0:
@@ -56,6 +62,35 @@ func _draw() -> void:
 		_wheels(Vector2(24, h - 236))
 	if help > 0.0:
 		_help(minf(help, 1.0))
+
+
+## Lock state of the three differentials: lit = working, hollow = switched off.
+func _diffs(at: Vector2) -> void:
+	var p := sim.p
+	var df := p.drive_front_share()
+	var rows := [["1 перед", p.front_diff, df > 0.0], ["2 центр", p.center_diff, df > 0.0 and df < 1.0], ["3 зад", p.rear_diff, df < 1.0]]
+	for i in 3:
+		var kind: String = rows[i][1]
+		var used: bool = rows[i][2]
+		var on: bool = sim.diff_on[i] and used and kind != "open"
+		var c := at + Vector2(12 + i * 104, 0)
+		var col := Color("ff9a2a") if on else Color(1, 1, 1, 0.45)
+		if on:
+			draw_circle(c, 7, col)
+		else:
+			draw_arc(c, 6, 0, TAU, 20, col, 2.0)
+		_text(c + Vector2(13, 5), rows[i][0], 14, Color(1, 1, 1, 0.95 if used else 0.45))
+		var word: String = "нет привода" if not used else (LOCKS[kind] if sim.diff_on[i] or kind == "open" else "выкл")
+		_text(c + Vector2(-6, 25), word, 13, col)
+
+
+## Where the front wheels point; the mark shows full lock.
+func _steering(c: Vector2) -> void:
+	var a := sim.steer / sim.p.max_steer
+	draw_rect(Rect2(c.x - 100, c.y - 4, 200, 8), Color(0, 0, 0, 0.45))
+	draw_rect(Rect2(c.x + minf(a, 0) * 100, c.y - 4, absf(a) * 100, 8), Color("ffd24a"))
+	draw_rect(Rect2(c.x - 1, c.y - 8, 2, 16), Color.WHITE)
+	_text(c + Vector2(-100, -14), "руль %d°  %s" % [roundi(rad_to_deg(sim.steer)), "реализм" if sim.p.real_steering else "помощник"], 13, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_CENTER, 200)
 
 
 ## Four wheels from above: bar = suspension travel used, circle = load,
@@ -83,7 +118,7 @@ func _wheels(at: Vector2) -> void:
 
 func _help(a: float) -> void:
 	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера",
-			"M — ручная коробка, E / Q — передачи", "4 — полный привод", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "N — другое место", "Геймпад: RT / LT, левый стик, A — ручник"]
-	draw_rect(Rect2(20, 48, 330, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
+			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "N — другое место", "Геймпад: RT / LT, левый стик, A — ручник"]
+	draw_rect(Rect2(20, 48, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
 	for i in lines.size():
 		_text(Vector2(32, 70 + i * 22), lines[i], 15, Color(1, 1, 1, a))
