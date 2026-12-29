@@ -1,0 +1,89 @@
+class_name BuggySound
+extends Node
+## Engine, sand, wind and landings. Samples and the engine mix (four RPM anchors,
+## drive and coast layers) come from pixel-racing's VehicleSound.
+
+const ANCHORS := [1200.0, 2400.0, 4200.0, 7200.0]
+
+var muted := false
+var _loops := {}
+var _shots := {}
+var _rpm := 950.0
+var _gear := 1
+
+
+func _init() -> void:
+	var names := ["grass", "wind"]
+	for a in ANCHORS:
+		names.append("flat4_%d_drive" % a)
+		names.append("flat4_%d_coast" % a)
+	for n in names:
+		_loops[n] = _player(n)
+	for n in ["impact", "shift"]:
+		_shots[n] = _player(n)
+
+
+func _player(n: String) -> AudioStreamPlayer:
+	var s := AudioStreamPlayer.new()
+	s.stream = load("res://assets/audio/%s.wav" % n)
+	s.volume_db = -80.0
+	add_child(s)
+	return s
+
+
+func _loop(n: String, gain: float, rate: float) -> void:
+	var s: AudioStreamPlayer = _loops[n]
+	if gain < 0.002 or muted:
+		s.stop()
+		return
+	s.volume_db = linear_to_db(gain)
+	s.pitch_scale = clampf(rate, 0.05, 4.0)
+	if not s.playing:
+		s.play()
+
+
+func shot(n: String, gain: float, rate: float) -> void:
+	if muted:
+		return
+	var s: AudioStreamPlayer = _shots[n]
+	s.volume_db = linear_to_db(gain)
+	s.pitch_scale = rate
+	s.play()
+
+
+func update(sim: BuggySim, dt: float) -> void:
+	var p := sim.p
+	_rpm = lerpf(_rpm, clampf(sim.rpm, p.idle_rpm, p.redline + 100.0), 1.0 - exp(-dt * 30.0))
+	var rev := clampf((_rpm - p.idle_rpm) / (p.redline - p.idle_rpm), 0.0, 1.0)
+	var demand := sim.throttle * sim.tc_factor * (0.1 if sim.shifting() else 1.0)
+	var drive := demand * (0.22 + 0.26 * sqrt(rev))
+	var coast := (0.14 + 0.11 * rev) * (1.0 - 0.7 * demand)
+	for i in 4:
+		var a: float = ANCHORS[i]
+		var w := 1.0
+		if i > 0 and _rpm < a:
+			w = smoothstep(ANCHORS[i - 1], a, _rpm)
+		elif i < 3 and _rpm > a:
+			w = 1.0 - smoothstep(a, ANCHORS[i + 1], _rpm)
+		_loop("flat4_%d_drive" % a, drive * sqrt(w), _rpm / a)
+		_loop("flat4_%d_coast" % a, coast * sqrt(w), _rpm / a)
+	var contact := 0.0
+	var slip := 0.0
+	for i in 4:
+		if sim.grounded(i):
+			contact += 0.25
+			slip = maxf(slip, absf(sim.slip_speed[i]))
+	var v := sim.speed()
+	_loop("grass", contact * (0.24 * smoothstep(0.3, 16.0, v) + 0.16 * smoothstep(1.0, 10.0, slip)), 0.6 + v / 60.0 + slip / 60.0)
+	_loop("wind", 0.24 * smoothstep(6.0, 45.0, v), 0.7 + v / 70.0)
+	if sim.gear != _gear:
+		_gear = sim.gear
+		shot("shift", 0.22, 1.0)
+	if sim.landing > 1.5:
+		var hard := smoothstep(1.0, 11.0, sim.landing)
+		shot("impact", 0.15 + 0.6 * hard, 1.1 - 0.4 * hard)
+
+
+func _exit_tree() -> void:
+	for s in _loops.values() + _shots.values():
+		s.stop()

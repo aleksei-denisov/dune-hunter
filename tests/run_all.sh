@@ -1,0 +1,18 @@
+#!/bin/sh
+# All test groups at the same time. Set GODOT if it is not in /Applications.
+cd "$(dirname "$0")/.." || exit 1
+GODOT="${GODOT:-/Applications/Godot.app/Contents/MacOS/Godot}"
+out=$(mktemp -d); pids=""
+for g in car sand world dunes; do
+	"$GODOT" --headless --path . --script res://tests/run_tests.gd -- $g > "$out/$g" 2>&1 &
+	pids="$pids $!"
+done
+"$GODOT" --headless --fixed-fps 60 --path . --script res://tests/game_check.gd > "$out/game" 2>&1 &
+pids="$pids $!"
+bad=0
+for pid in $pids; do wait "$pid" || bad=1; done
+cat "$out"/*
+if grep -qE 'SCRIPT ERROR|^ERROR:' "$out"/*; then bad=1; fi
+rm -r "$out"
+[ $bad = 0 ] && echo "ALL OK" || echo "FAILED"
+exit $bad

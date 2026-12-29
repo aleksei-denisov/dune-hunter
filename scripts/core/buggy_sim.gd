@@ -1,0 +1,673 @@
+class_name BuggySim
+extends RefCounted
+## Off-road vehicle in 3D: a rigid body on four independently sprung wheels.
+##
+## Grown out of pixel-racing's CarSim4 (four-wheel "REAL" model): the engine,
+## auto clutch, gearbox, differentials, wheel spin and the combined-slip tyre
+## work the same way. That model was flat and derived wheel loads from
+## accelerations; here loads come out of the suspension by themselves:
+##
+##   * the body has 6 degrees of freedom, each wheel hub one more (its travel)
+##   * tyre = vertical spring and damper against the ground plane under it
+##   * suspension = spring, bump / rebound damper with position-sensitive
+##     bypass, bump stop, droop limit, anti-roll bar
+##   * drive and brake torque react on the body: gas in the air lifts the
+##     nose, brakes drop it
+##   * sand: rolling resistance and grip depend on softness; a spinning wheel
+##     digs itself in, moving on gets it out
+##   * the frame collides with the ground at a set of points (rollovers)
+##
+## Units: metres, seconds, newtons, radians. Godot axes: x right, y up, -z
+## forward. Steering, yaw_rate and vy are positive to the RIGHT, as in CarSim.
+## No scene tree, so it runs in headless tests.
+##
+## World position = origin + pos. The origin is kept in double precision and is
+## moved along with rebase(), so there is no loss of accuracy far from the start.
+
+const G := 9.81
+const AIR_DENSITY := 1.2
+const SUBSTEPS := 4           # 480 Hz at 120 Hz ticks
+const V_MIN := 1.0            # m/s, regularises slip near standstill
+const DIG_MAX := 0.16         # m a spinning wheel can dig itself in
+const SINK_SOFT := 0.05       # m a wheel sinks in the softest sand by its load
+
+var p: BuggyParams
+var ground: Ground
+
+# --- body state ---
+var origin_x := 0.0           # double precision
+var origin_z := 0.0
+var pos := Vector3.ZERO       # centre of gravity
+var rot := Quaternion.IDENTITY
+var vel := Vector3.ZERO       # world
+var ang := Vector3.ZERO       # angular velocity in the body frame
+var basis := Basis.IDENTITY   # from rot
+
+# --- wheels: 0 FL, 1 FR, 2 RL, 3 RR ---
+var omega := PackedFloat64Array([0, 0, 0, 0])     # rad/s
+var ext := PackedFloat64Array([0, 0, 0, 0])       # suspension extension, 0 = full bump
+var hub_vel := PackedFloat64Array([0, 0, 0, 0])   # hub velocity along the body's up axis
+var dig := PackedFloat64Array([0, 0, 0, 0])       # m dug in
+var sink := PackedFloat64Array([0, 0, 0, 0])      # m below the surface, dig included
+var fz := PackedFloat64Array([0, 0, 0, 0])        # N, tyre load
+var kappa := PackedFloat64Array([0, 0, 0, 0])     # slip ratio
+var alpha := PackedFloat64Array([0, 0, 0, 0])     # slip angle
+var fx_w := PackedFloat64Array([0, 0, 0, 0])
+var fy_w := PackedFloat64Array([0, 0, 0, 0])
+var slip_speed := PackedFloat64Array([0, 0, 0, 0])  # m/s the tread moves over the sand
+var soft := PackedFloat64Array([0, 0, 0, 0])
+var spin_angle := PackedFloat64Array([0, 0, 0, 0])  # rad, for drawing
+var abs_mod := PackedFloat64Array([1, 1, 1, 1])
+var _plane_p := PackedVector3Array()
+var _plane_n := PackedVector3Array()
+
+# --- controls and drivetrain ---
+var throttle := 0.0
+var brake := 0.0
+var handbrake := 0.0
+var steer := 0.0
+var gear := 1                 # -1 = R, 0 = N, 1.. forward
+var rpm := 950.0
+var manual_gears := false
+var clutch_slipping := false
+var tc := false               # traction control
+var abs_on := true
+var tc_factor := 1.0
+var _shift_timer := 0.0
+var _shift_request := 0
+
+# --- telemetry ---
+var vx := 0.0                 # m/s forward
+var vy := 0.0                 # m/s to the right
+var yaw_rate := 0.0
+var accel := Vector3.ZERO     # felt acceleration (without gravity), body frame, m/s^2
+var air_time := 0.0           # s since the last wheel left the ground
+var landing := 0.0            # vertical speed of the landing in this tick, else 0
+var frame_contact := 0.0      # N on the frame
+var wheelspin := false
+var abs_active := false
+
+# --- derived constants ---
+var radius := PackedFloat64Array()
+var travel := PackedFloat64Array()
+var _mount := PackedVector3Array()    # hub position in the body frame at ext = 0
+var _spring := PackedFloat64Array()
+var _preload := PackedFloat64Array()
+var _bump := PackedFloat64Array()
+var _rebound := PackedFloat64Array()
+var _mu_hub := PackedFloat64Array()   # unsprung mass
+var _mu0 := PackedFloat64Array()      # tyre grip
+var _inertia := PackedFloat64Array()  # wheel spin
+var _apeak := PackedFloat64Array()
+var _static_load := PackedFloat64Array()
+var _sprung := 1.0
+var _body_inertia := Vector3.ONE
+var _xpeak := 1.0
+var _frame_points := PackedVector3Array()
+var _frame_plane := PackedFloat64Array()
+var _frame_n := Vector3.UP
+var _frame_near := false
+var _fall_speed := 0.0
+
+
+func _init(params: BuggyParams, on: Ground) -> void:
+	p = params
+	ground = on
+	rpm = p.idle_rpm
+	_xpeak = _peak_input()
+	_sprung = p.mass - 2.0 * (p.unsprung_front + p.unsprung_rear)
+	_body_inertia = Vector3(p.inertia_pitch, p.inertia_yaw, p.inertia_roll)
+	var half := p.track_width * 0.5
+	for i in 4:
+		var front := i < 2
+		var r := p.radius_front if front else p.radius_rear
+		var k := p.spring_front if front else p.spring_rear
+		var tr := p.travel_front if front else p.travel_rear
+		var mu := p.unsprung_front if front else p.unsprung_rear
+		var load_n := p.mass * G * (p.front_weight if front else 1.0 - p.front_weight) * 0.5
+		var pre := 150.0
+		var sag := (load_n - mu * G - pre) / k
+		var squash := load_n / p.tyre_stiffness
+		radius.append(r)
+		travel.append(tr)
+		_spring.append(k)
+		_preload.append(pre)
+		_bump.append(p.damper_bump_front if front else p.damper_bump_rear)
+		_rebound.append(p.damper_rebound_front if front else p.damper_rebound_rear)
+		_mu_hub.append(mu)
+		_mu0.append(p.tire_mu_front if front else p.tire_mu_rear)
+		_inertia.append(p.wheel_inertia_front if front else p.wheel_inertia_rear)
+		_apeak.append(p.tire_alpha_peak_front if front else p.tire_alpha_peak_rear)
+		_static_load.append(load_n)
+		var rest := tr - sag
+		ext[i] = rest
+		_mount.append(Vector3(half if i % 2 == 1 else -half, r - squash - p.cg_height + rest, -p.a() if front else p.b()))
+		_plane_p.append(Vector3.ZERO)
+		_plane_n.append(Vector3.UP)
+	var floor_y := -p.cg_height + p.clearance
+	for x in [-0.38, 0.38]:
+		_frame_points.append(Vector3(x, floor_y + 0.12, -p.a() - 0.42))   # nose
+		_frame_points.append(Vector3(x, floor_y, -0.75))                  # belly
+		_frame_points.append(Vector3(x, floor_y, 0.75))
+		_frame_points.append(Vector3(x, floor_y + 0.15, p.b() + 0.55))    # engine guard
+		_frame_points.append(Vector3(x * 1.7, 0.1, 0.0))                  # side bars
+		_frame_points.append(Vector3(x * 1.3, 0.98, 0.05))                # roof
+		_frame_points.append(Vector3(x * 1.3, 0.92, 0.65))
+	for i in 4:   # outer faces of the wheels, for when it lies on its side
+		var side := 1.0 if i % 2 == 1 else -1.0
+		_frame_points.append(Vector3(side * (half + 0.13), _mount[i].y - ext[i] + 0.1, _mount[i].z))
+	_frame_plane.resize(_frame_points.size())
+
+
+# --- placing -----------------------------------------------------------------
+
+## Stand still at a world position, following the slope, heading in radians
+## (0 = -Z, positive to the right).
+func place(x: float, z: float, heading: float, drop := 0.0) -> void:
+	origin_x = x
+	origin_z = z
+	var n := ground.normal(x, z, 1.2)
+	var f := Vector3(sin(heading), 0, -cos(heading))
+	var r := f.cross(n).normalized()
+	basis = Basis(r, n, r.cross(n)).orthonormalized()
+	rot = basis.get_rotation_quaternion()
+	var high := ground.height(x, z)
+	for i in 4:
+		ext[i] = _mount[i].y + p.cg_height - radius[i] + _static_load[i] / p.tyre_stiffness
+		var c := basis * _hub_local(i)
+		# do not start with a wheel buried in a bump
+		high = maxf(high, ground.height(x + c.x, z + c.z) - (basis * Vector3(c.x, 0, c.z)).y)
+		omega[i] = 0.0
+		hub_vel[i] = 0.0
+		dig[i] = 0.0
+	high = minf(high, ground.height(x, z) + 0.4)
+	pos = Vector3(0, high, 0) + n * p.cg_height + Vector3(0, drop, 0)
+	vel = Vector3.ZERO
+	ang = Vector3.ZERO
+	gear = 1
+	rpm = p.idle_rpm
+	tc_factor = 1.0
+	throttle = 0.0
+	steer = 0.0
+	_shift_timer = 0.0
+	air_time = 0.0
+	_measure()
+
+
+## Start rolling: body and wheels at `speed` m/s forward.
+func roll_at(speed: float) -> void:
+	vel = -basis.z * speed
+	for i in 4:
+		omega[i] = speed / radius[i]
+		hub_vel[i] = 0.0
+	_measure()
+
+
+## Move the local origin; world position stays. Returns nothing the physics feels.
+func rebase(dx: float, dz: float) -> void:
+	origin_x += dx
+	origin_z += dz
+	pos -= Vector3(dx, 0, dz)
+
+
+func world_x() -> float:
+	return origin_x + pos.x
+
+
+func world_z() -> float:
+	return origin_z + pos.z
+
+
+func speed() -> float:
+	return vel.length()
+
+
+func heading() -> float:
+	return atan2(-basis.z.x, basis.z.z)
+
+
+func grounded(i: int) -> bool:
+	return fz[i] > 1.0
+
+
+## Hub centre in the body frame.
+func _hub_local(i: int) -> Vector3:
+	return _mount[i] - Vector3(0, ext[i], 0)
+
+
+func hub_local(i: int) -> Vector3:
+	return _hub_local(i)
+
+
+## Suspension compression 0 (droop) .. 1 (bottomed out).
+func compression(i: int) -> float:
+	return clampf(1.0 - ext[i] / travel[i], 0.0, 1.0)
+
+
+## Body slip angle, the drift angle.
+func drift_angle() -> float:
+	return 0.0 if absf(vx) + absf(vy) < 2.0 else atan2(vy, absf(vx))
+
+
+# --- tyre (from CarSim4) -------------------------------------------------------
+
+## Input of the normalised magic formula at its peak.
+func _peak_input() -> float:
+	var target := tan(PI / (2.0 * p.tire_c))
+	var lo := 0.0
+	var hi := 40.0
+	for i in 40:
+		var mid := (lo + hi) * 0.5
+		if mid - p.tire_e * (mid - atan(mid)) < target:
+			lo = mid
+		else:
+			hi = mid
+	return (lo + hi) * 0.5
+
+
+func _curve(s: float) -> float:
+	var x := s * _xpeak
+	return sin(p.tire_c * atan(x - p.tire_e * (x - atan(x))))
+
+
+func _mu(i: int) -> float:
+	var over := fz[i] / _static_load[i] - 1.0
+	return _mu0[i] * (1.0 - p.soft_grip_loss * soft[i]) * clampf(1.0 - p.load_sensitivity * over, 0.6, 1.15)
+
+
+## Combined slip: [Fx, Fy] for slip ratio k and slip angle al.
+func _tyre(i: int, k: float, al: float) -> Vector2:
+	var sx := k / p.tire_kappa_peak
+	var sy := tan(clampf(al, -1.45, 1.45)) / tan(_apeak[i])
+	var s := sqrt(sx * sx + sy * sy)
+	if s < 1e-6 or fz[i] <= 0.0:
+		return Vector2.ZERO
+	var f := _mu(i) * fz[i] * _curve(s)
+	return Vector2(f * sx / s, -f * sy / s)
+
+
+func front_cornering_stiffness() -> float:
+	var d := p.tire_c * _xpeak / tan(p.tire_alpha_peak_front)
+	return maxf((_mu(0) * fz[0] + _mu(1) * fz[1]) * d, 1.0)
+
+
+# --- gearbox (from CarSim) ------------------------------------------------------
+
+func gear_label() -> String:
+	return "R" if gear < 0 else ("N" if gear == 0 else str(gear))
+
+
+func shifting() -> bool:
+	return _shift_timer > 0.0
+
+
+func set_reverse(on: bool) -> bool:
+	if on == (gear < 0):
+		return true
+	if absf(vx) > 1.0:
+		return false
+	gear = -1 if on else 1
+	_shift_timer = p.shift_time
+	return true
+
+
+func shift_up() -> void:
+	_shift_request = 1
+
+
+func shift_down() -> void:
+	_shift_request = -1
+
+
+func _gear_ratio() -> float:
+	if gear < 0:
+		return -p.reverse_ratio * p.final_drive
+	if gear == 0:
+		return 0.0
+	return float(p.gears[gear - 1]) * p.final_drive
+
+
+func _update_gearbox(h: float, wheel_rpm: float) -> void:
+	if _shift_timer > 0.0:
+		_shift_timer -= h
+		return
+	if manual_gears:
+		if _shift_request > 0 and gear < p.gears.size():
+			if gear > 0 or absf(vx) < 1.0 or gear == 0:
+				gear += 1
+				_shift_timer = p.shift_time
+		elif _shift_request < 0:
+			if gear > 1:
+				if wheel_rpm * float(p.gears[gear - 2]) * p.final_drive < p.redline + 200.0:
+					gear -= 1
+					_shift_timer = p.shift_time * 0.6
+			elif gear == 1:
+				gear = 0
+			elif gear == 0 and absf(vx) < 1.0:
+				gear = -1
+				_shift_timer = p.shift_time
+		_shift_request = 0
+		return
+	_shift_request = 0
+	if gear < 1:
+		return
+	var engine_rpm := wheel_rpm * _gear_ratio()
+	if engine_rpm > p.shift_up_rpm and gear < p.gears.size():
+		# spinning wheels alone are no reason to shift up: the road speed must
+		# be able to hold the next gear, or the engine bogs when they grip again
+		var road_rpm := absf(vx) / p.radius_rear * 60.0 / TAU
+		if road_rpm * float(p.gears[gear]) * p.final_drive > p.shift_down_rpm * 0.8:
+			gear += 1
+			_shift_timer = p.shift_time
+	elif engine_rpm < p.shift_down_rpm and gear > 1:
+		gear -= 1
+		_shift_timer = p.shift_time * 0.5
+
+
+func _driven(i: int) -> bool:
+	var df := p.drive_front_share()
+	return (df > 0.0) if i < 2 else (df < 1.0)
+
+
+# --- step -----------------------------------------------------------------------
+
+## Advance by dt. Pedals 0..1, steer_in = wanted front wheel angle in rad, right positive.
+func step(dt: float, throttle_in: float, brake_in: float, steer_in: float) -> void:
+	var thr := clampf(throttle_in, 0.0, 1.0)
+	throttle = move_toward(throttle, thr, dt * (4.0 if thr > throttle else 9.0))
+	brake = clampf(brake_in, 0.0, 1.0)
+	steer = move_toward(steer, clampf(steer_in, -p.max_steer, p.max_steer), p.steer_rate * dt)
+	_probe_ground(dt)
+	var h := dt / SUBSTEPS
+	frame_contact = 0.0
+	for k in SUBSTEPS:
+		_substep(h)
+	_telemetry(dt)
+
+
+## Ground plane under every wheel, once a tick; the substeps slide on it.
+func _probe_ground(dt: float) -> void:
+	for i in 4:
+		var c := pos + basis * _hub_local(i)
+		var x := origin_x + c.x
+		var z := origin_z + c.z
+		_plane_p[i] = Vector3(c.x, ground.height(x, z), c.z)
+		_plane_n[i] = ground.normal(x, z)
+		soft[i] = ground.softness(x, z)
+		# sand: the wheel sinks with load, digs in while it spins, leaves the hole as it rolls on
+		var load_f := clampf(fz[i] / _static_load[i], 0.0, 2.0)
+		var rolled := (vel - _plane_n[i] * vel.dot(_plane_n[i])).length()
+		dig[i] += dt * (0.022 * (0.25 + soft[i]) * minf(absf(slip_speed[i]), 14.0) * minf(load_f, 1.2) - dig[i] * rolled / 1.6)
+		dig[i] = clampf(dig[i], 0.0, DIG_MAX * (0.3 + 0.7 * soft[i]))
+		var want := SINK_SOFT * soft[i] * load_f + dig[i]
+		sink[i] = lerpf(sink[i], want, 1.0 - exp(-dt * 12.0))
+	var cx := origin_x + pos.x
+	var cz := origin_z + pos.z
+	_frame_near = pos.y - ground.height(cx, cz) < 2.6
+	if _frame_near:
+		_frame_n = ground.normal(cx, cz, 0.8)
+		for j in _frame_points.size():
+			var c := basis * _frame_points[j]
+			_frame_plane[j] = ground.height(cx + c.x, cz + c.z)
+
+
+func _substep(h: float) -> void:
+	var up := basis.y
+	var right := basis.x
+	var ang_w := basis * ang
+	var up_rate := ang_w.cross(up)          # how the strut axis turns
+	var df := p.drive_front_share()
+
+	# --- suspension: spring, damper, stops, anti-roll bar ---
+	var fs := PackedFloat64Array([0, 0, 0, 0])
+	for i in 4:
+		var comp := travel[i] - ext[i]
+		var v_m := vel + ang_w.cross(basis * _hub_local(i))
+		var closing := hub_vel[i] - v_m.dot(up)   # > 0 while the suspension compresses
+		var c := 0.0
+		if closing > 0.0:
+			# bypass shock: soft in the middle of the travel, hard near its end
+			c = _bump[i] * lerpf(1.0, p.bypass_gain, smoothstep(0.55, 0.95, comp / travel[i]))
+		else:
+			c = _rebound[i]
+		var f := _preload[i] + _spring[i] * comp + c * closing
+		var into := p.bump_stop_length - ext[i]
+		if into > 0.0:
+			f += p.bump_stop_stiffness * into * (0.4 + into / p.bump_stop_length) + 900.0 * maxf(closing, 0.0)
+		if comp < 0.0:   # hanging on the droop limiter
+			f = 60000.0 * comp + 700.0 * closing
+		fs[i] = f
+	var bar_f := p.anti_roll_front * (ext[1] - ext[0])
+	var bar_r := p.anti_roll_rear * (ext[3] - ext[2])
+	fs[0] += bar_f
+	fs[1] -= bar_f
+	fs[2] += bar_r
+	fs[3] -= bar_r
+
+	# --- tyre contact: loads and velocities in the contact plane ---
+	var r_hub := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
+	var fwd_w := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
+	var side_w := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
+	var axle_w := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
+	var dist := PackedFloat64Array([0, 0, 0, 0])
+	var vl := PackedFloat64Array([0, 0, 0, 0])
+	var steered := right.rotated(up, -steer)
+	for i in 4:
+		var n := _plane_n[i]
+		var r := basis * _hub_local(i)
+		r_hub[i] = r
+		var v := vel + ang_w.cross(r)
+		v += up * (hub_vel[i] - v.dot(up))
+		dist[i] = (pos + r - _plane_p[i]).dot(n) + sink[i]
+		var axle := steered if i < 2 else right
+		# a wheel is a disc: lying over, its rim reaches down less, and flat on
+		# its side it does not roll at all (the outer frame points take over)
+		var lean := n.dot(axle)
+		var pen := radius[i] * sqrt(maxf(1.0 - lean * lean, 0.0)) - dist[i]
+		var load_n := 0.0
+		if pen > 0.0 and absf(lean) < 0.9 and n.dot(up) > 0.0:
+			load_n = p.tyre_stiffness * pen - p.tyre_damping * v.dot(n)
+			if pen > 0.14:   # the tyre is flat, the rim takes over
+				load_n += 3.0 * p.tyre_stiffness * (pen - 0.14)
+		fz[i] = maxf(load_n, 0.0)
+		axle_w[i] = axle
+		fwd_w[i] = n.cross(axle).normalized()
+		side_w[i] = fwd_w[i].cross(n)
+		vl[i] = v.dot(fwd_w[i])
+		alpha[i] = atan2(v.dot(side_w[i]), maxf(absf(vl[i]), V_MIN))
+
+	# --- drivetrain: engine, clutch, gearbox (CarSim4) ---
+	var n_driven := 2.0 if df <= 0.0 or df >= 1.0 else 4.0
+	var w_sum := 0.0
+	for i in 4:
+		if _driven(i):
+			w_sum += omega[i]
+	var wheel_rpm := absf(w_sum / n_driven) * 60.0 / TAU
+	var clutch_open := handbrake > 0.3
+	if not clutch_open:
+		_update_gearbox(h, wheel_rpm)
+	var ratio := _gear_ratio()
+	var input_rpm := wheel_rpm * absf(ratio)
+	var engine_torque := 0.0
+	var extra_inertia := 0.0
+	var thr := throttle * tc_factor
+	clutch_slipping = false
+	if gear < 0 and -vel.dot(-basis.z) > p.reverse_max_speed:
+		thr = 0.0
+	if gear == 0 or clutch_open:
+		rpm = lerpf(rpm, p.idle_rpm + thr * (p.redline - p.idle_rpm - 500.0), 0.02)
+	elif shifting():
+		rpm = lerpf(rpm, maxf(p.idle_rpm, input_rpm), 0.02)
+	elif input_rpm < p.clutch_rpm and (thr > 0.05 or input_rpm < p.idle_rpm):
+		# the auto clutch slips, the engine is held near the bite point
+		clutch_slipping = true
+		rpm = lerpf(rpm, maxf(lerpf(p.idle_rpm, p.clutch_rpm, thr), input_rpm), 0.05)
+		engine_torque = p.engine_torque(rpm) * thr * clampf(thr * 1.5, 0.0, 1.0)
+	else:
+		rpm = clampf(input_rpm, p.idle_rpm, p.redline + 300.0)
+		if input_rpm >= p.redline:
+			engine_torque = -p.engine_brake
+		elif thr > 0.01:
+			engine_torque = p.engine_torque(rpm) * thr
+		else:
+			engine_torque = -p.engine_brake * clampf(input_rpm / p.redline, 0.0, 1.0)
+		extra_inertia = p.engine_inertia * ratio * ratio / n_driven
+	var axle_torque := engine_torque * ratio * p.drivetrain_eff
+
+	# --- wheel spin: drive, brakes and tyre, implicit so it is stable at any speed ---
+	var w_old := omega.duplicate()
+	var hold := 0.35 if throttle < 0.03 and vel.length() < 0.7 else 0.0   # does not creep when parked
+	for i in 4:
+		var share := (df if i < 2 else 1.0 - df) * 0.5
+		var pedal := maxf(brake, hold) * p.brake_force * radius[i] * 0.5 * (p.brake_bias_front if i < 2 else 1.0 - p.brake_bias_front)
+		if abs_on and brake > 0.05 and absf(vl[i]) > 2.0:
+			if kappa[i] < -p.tire_kappa_peak * 1.25:
+				abs_mod[i] = maxf(abs_mod[i] - h * 14.0, 0.15)
+			elif kappa[i] > -p.tire_kappa_peak * 0.8:
+				abs_mod[i] = minf(abs_mod[i] + h * 7.0, 1.0)
+		else:
+			abs_mod[i] = 1.0
+		var t_brake := pedal * abs_mod[i]
+		if i >= 2:
+			t_brake += handbrake * p.brake_force * radius[i] * 0.5
+		var inertia := _inertia[i] + (extra_inertia if _driven(i) else 0.0)
+		var vden := maxf(absf(vl[i]), V_MIN)
+		var w0 := omega[i]
+		var k0 := (w0 * radius[i] - vl[i]) / vden
+		var f0 := _tyre(i, k0, alpha[i]).x
+		var f1 := _tyre(i, k0 + 0.005, alpha[i]).x
+		var slope := maxf((f1 - f0) / 0.005, 0.0) * radius[i] / vden
+		var w_free := (inertia * w0 + h * (axle_torque * share - radius[i] * f0 + radius[i] * slope * w0)) / (inertia + h * radius[i] * slope)
+		var dw := t_brake * h / inertia
+		omega[i] = 0.0 if absf(w_free) <= dw else w_free - signf(w_free) * dw
+	_diff(0, 1, p.front_diff, axle_torque * df, h, extra_inertia)
+	_diff(2, 3, p.rear_diff, axle_torque * (1.0 - df), h, extra_inertia)
+
+	# --- forces on the body and the hubs ---
+	var f_up := 0.0                 # along the struts, carried by the sprung mass
+	var f_ext := Vector3.ZERO       # everything else
+	var torque := Vector3.ZERO      # world
+	for i in 4:
+		var n := _plane_n[i]
+		var r := r_hub[i]
+		kappa[i] = (omega[i] * radius[i] - vl[i]) / maxf(absf(vl[i]), V_MIN)
+		slip_speed[i] = omega[i] * radius[i] - vl[i] if fz[i] > 0.0 else 0.0
+		var t := _tyre(i, kappa[i], alpha[i])
+		fx_w[i] = t.x
+		fy_w[i] = t.y
+		# sand pushes back: more when soft or dug in, less when the wheel planes over it
+		var planing := lerpf(1.0, 0.6, smoothstep(4.0, 20.0, absf(vl[i])))
+		var crr := p.roll_firm * (1.0 + pow(vl[i] / 40.0, 2.0)) + p.roll_soft * soft[i] * planing + 1.8 * dig[i]
+		var roll := fz[i] * crr * clampf(vl[i] / 0.5, -1.0, 1.0)
+		var long_f := fwd_w[i] * (t.x - roll)
+		var side_f := side_w[i] * t.y
+		var total := n * fz[i] + long_f + side_f
+		var along := total.dot(up)
+		var v_m := vel + ang_w.cross(r)
+		hub_vel[i] += h * ((along - fs[i]) / _mu_hub[i] - G * up.y + v_m.dot(up_rate))
+		f_up += fs[i]
+		torque += r.cross(up * fs[i])
+		var across := total - up * along
+		f_ext += across
+		torque += r.cross(across)
+		torque += (n * -dist[i]).cross(side_f)        # side force acts at the contact patch
+		# shaft torque reacts on the body: gas lifts the nose, brakes drop it
+		var shaft := _inertia[i] * (omega[i] - w_old[i]) / h + radius[i] * t.x
+		torque += axle_w[i] * shaft
+		spin_angle[i] = fmod(spin_angle[i] + omega[i] * h, TAU)
+
+	# --- frame against the ground ---
+	if _frame_near:
+		for j in _frame_points.size():
+			var r := basis * _frame_points[j]
+			var pen := (_frame_plane[j] - pos.y - r.y) * _frame_n.y
+			if pen <= 0.0:
+				continue
+			var v := vel + ang_w.cross(r)
+			var vn := v.dot(_frame_n)
+			# sand gives way and does not spring back: far less push on the way out
+			var press := clampf((55000.0 if vn < 0.0 else 16000.0) * pen - 3500.0 * vn, 0.0, 30000.0)
+			var vt := v - _frame_n * vn
+			var f := _frame_n * press - vt * (0.6 * press / maxf(vt.length(), 0.6))
+			f_ext += f
+			torque += r.cross(f)
+			frame_contact += press / SUBSTEPS
+
+	# --- air ---
+	f_ext -= vel * (0.5 * AIR_DENSITY * p.drag_cda * vel.length())
+
+	# --- integrate ---
+	# along the struts only the sprung mass moves, across them the wheels come along
+	var ext_up := f_ext.dot(up)
+	var a := up * ((f_up + ext_up) / _sprung) + (f_ext - up * ext_up) / p.mass
+	accel = accel.lerp(a * basis, clampf(h / 0.04, 0.0, 1.0))
+	vel += (a + Vector3(0, -G, 0)) * h
+	pos += vel * h
+	var t_b := torque * basis
+	var iw := _body_inertia * ang
+	ang += (t_b - ang.cross(iw)) / _body_inertia * h
+	ang -= ang * minf(0.06 * h, 1.0)
+	var turn := ang.length() * h
+	if turn > 1e-9:
+		rot = (rot * Quaternion(ang.normalized(), turn)).normalized()
+		basis = Basis(rot)
+	for i in 4:
+		var v_m := (vel + (basis * ang).cross(basis * _hub_local(i))).dot(basis.y)
+		ext[i] += (v_m - hub_vel[i]) * h
+
+	# --- traction control ---
+	if tc:
+		var excess := 0.0
+		for i in 4:
+			if _driven(i) and fz[i] > 0.0:
+				var over := kappa[i] * signf(ratio if ratio != 0.0 else 1.0) - p.tire_kappa_peak * 1.15
+				if absf(vl[i]) < 4.0 and absf(slip_speed[i]) < 1.2:
+					over = 0.0
+				excess = maxf(excess, over)
+		if excess > 0.0 and throttle > 0.05:
+			tc_factor = maxf(tc_factor - h * (2.0 + minf(excess, 2.0) * 20.0), 0.12)
+		else:
+			tc_factor = minf(tc_factor + h * 1.6, 1.0)
+	else:
+		tc_factor = 1.0
+
+
+## open: no coupling; locked: one speed; lsd: a friction clutch moves up to
+## preload + share of the input torque from the faster to the slower wheel.
+func _diff(l: int, r: int, kind: String, t_in: float, h: float, extra_inertia: float) -> void:
+	if kind == "open" or not _driven(l):
+		return
+	var inertia := _inertia[l] + extra_inertia
+	var t_eq := (omega[l] - omega[r]) * inertia / (2.0 * h)
+	if kind == "lsd":
+		var lock := p.lsd_preload + (p.lsd_power if t_in >= 0.0 else p.lsd_coast) * absf(t_in)
+		t_eq = clampf(t_eq, -lock, lock)
+	omega[l] -= t_eq * h / inertia
+	omega[r] += t_eq * h / inertia
+
+
+func _measure() -> void:
+	vx = vel.dot(-basis.z)
+	vy = vel.dot(basis.x)
+	yaw_rate = -ang.y
+
+
+func _telemetry(dt: float) -> void:
+	_measure()
+	landing = 0.0
+	wheelspin = false
+	abs_active = false
+	var touching := frame_contact > 0.0
+	for i in 4:
+		touching = touching or fz[i] > 1.0
+		if _driven(i) and fz[i] > 0.0 and slip_speed[i] * signf(gear + 0.5) > 2.0 and absf(kappa[i]) > p.tire_kappa_peak * 1.5:
+			wheelspin = true
+		if abs_mod[i] < 0.97 and brake > 0.05:
+			abs_active = true
+	if touching:
+		if air_time > 0.2:
+			landing = _fall_speed
+		air_time = 0.0
+	else:
+		air_time += dt
+		_fall_speed = -vel.dot(ground.normal(world_x(), world_z(), 1.0))

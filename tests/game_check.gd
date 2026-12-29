@@ -1,0 +1,130 @@
+extends SceneTree
+## Plays the real scene with key presses. Run:
+##   godot --headless --fixed-fps 60 --path . --script res://tests/game_check.gd
+
+## Runs after everything else in a frame and sees what is about to be drawn.
+class Probe extends Node:
+	var game: Node
+	var gap := 0.0
+	var cam := 0.0
+	func _process(_dt: float) -> void:
+		gap = maxf(gap, game.view.position.distance_to(game.sim.pos))
+		cam = maxf(cam, game.camera.position.distance_to(game.sim.pos))
+
+
+var failures := 0
+var main: Node
+
+
+func _init() -> void:
+	_run.call_deferred()
+
+
+func check(ok: bool, msg: String) -> void:
+	print("  %s  %s" % ["ok  " if ok else "FAIL", msg])
+	if not ok:
+		failures += 1
+
+
+func key(k: Key, down: bool) -> void:
+	var e := InputEventKey.new()
+	e.physical_keycode = k
+	e.pressed = down
+	Input.parse_input_event(e)
+
+
+func tap(k: Key) -> void:
+	key(k, true)
+	await wait(20)
+	key(k, false)
+	await wait(20)
+
+
+func wait(frames: int) -> void:
+	for i in frames:
+		await process_frame
+
+
+func _run() -> void:
+	print("Game with keys")
+	main = load("res://scenes/main.tscn").instantiate()
+	root.add_child(main)
+	var guard := 0
+	while main.terrain.ready_ratio() < 1.0 and guard < 60000:
+		await process_frame
+		guard += 1
+	check(main.terrain.ready_ratio() == 1.0, "world around the buggy is built (%d tiles)" % main.terrain._tiles.size())
+	await wait(60)
+	var sim: BuggySim = main.sim
+	key(KEY_W, true)
+	await wait(180)
+	check(sim.vx > 5.0, "W drives forward, %.0f km/h" % (sim.vx * 3.6))
+	key(KEY_D, true)
+	var h0 := sim.heading()
+	await wait(45)
+	check(wrapf(sim.heading() - h0, -PI, PI) > 0.1, "D turns right")
+	key(KEY_D, false)
+	key(KEY_W, false)
+	key(KEY_S, true)
+	await wait(420)
+	check(sim.gear == -1 and sim.vx < -1.0, "S brakes, then reverses, %.0f km/h" % (sim.vx * 3.6))
+	key(KEY_S, false)
+	key(KEY_W, true)
+	await wait(240)
+	check(sim.gear > 0 and sim.vx > 1.0, "W goes forward again")
+	key(KEY_W, false)
+	await tap(KEY_4)
+	check(sim.p.drivetrain == "AWD", "4 switches to AWD")
+	await tap(KEY_T)
+	check(sim.tc, "T switches traction control")
+	await tap(KEY_M)
+	await tap(KEY_E)
+	check(sim.manual_gears, "M switches to manual gears")
+	await tap(KEY_M)
+	await tap(KEY_C)
+	check(main.cam_mode == 1, "C changes the camera")
+	# far drive: the origin has to move along, nothing may jump
+	main._auto = true
+	main.sim.p.drivetrain = "RWD"
+	var moved := false
+	var jump := 0.0
+	var probe := Probe.new()
+	probe.game = main
+	probe.process_priority = 1000
+	main.add_child(probe)
+	var hole := 0
+	var most := 0
+	var ox := sim.origin_x
+	var oz := sim.origin_z
+	var last := Vector2(sim.world_x(), sim.world_z())
+	for i in 4800:
+		if sim.basis.y.y < 0.2 and sim.speed() < 0.5:
+			await tap(KEY_R)
+			last = Vector2(sim.world_x(), sim.world_z())
+		await process_frame
+		var at := Vector2(sim.world_x(), sim.world_z())
+		jump = maxf(jump, at.distance_to(last))
+		last = at
+		moved = moved or sim.origin_x != ox or sim.origin_z != oz
+		most = maxi(most, main.terrain._tiles.size())
+		var k := Vector3i(0, floori(at.x / 64.0), floori(at.y / 64.0))
+		var covered := false
+		for level in 5:
+			covered = covered or main.terrain._tiles.has(Vector3i(level, k.y >> level, k.z >> level))
+		if not covered:
+			hole += 1
+	check(moved, "origin moved along after %.0f m" % main.hud.distance)
+	check(jump < 1.5 and probe.gap < 1.0 and probe.cam < 25.0, "no jumps (%.2f m a frame, model %.2f m behind, camera within %.1f m)" % [jump, probe.gap, probe.cam])
+	check(hole == 0, "ground always there")
+	check(most < 220, "old ground is freed, %d tiles at most" % most)
+	await tap(KEY_N)
+	await wait(30)
+	check(Vector2(sim.world_x(), sim.world_z()).distance_to(last) > 100, "N jumps to another place")
+	main.queue_free()
+	# --fixed-fps runs faster than the clock, the audio thread does not:
+	# give it real time to let go of the stopped sounds
+	for i in 10:
+		await process_frame
+		OS.delay_msec(50)
+	print("FAILURES: %d" % failures)
+	quit(1 if failures > 0 else 0)

@@ -1,0 +1,137 @@
+class_name SandEffects
+extends Node3D
+## Sand thrown by the wheels and the ruts they leave.
+
+const RUTS := 2400            # segments kept, all wheels together
+const STEP := 0.4             # m between segments
+
+var sim: BuggySim
+var _dust: Array[GPUParticles3D] = []
+var _ruts: MultiMesh
+var _rut_node: MultiMeshInstance3D
+var _next := 0
+var _last: Array = [null, null, null, null]
+
+
+func _init(car: BuggySim) -> void:
+	sim = car
+	for i in 4:
+		_dust.append(_emitter(i >= 2))
+		add_child(_dust[i])
+	var quad := PlaneMesh.new()
+	quad.size = Vector2(1, 1)
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.30, 0.17, 0.08, 0.34)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	quad.material = m
+	_ruts = MultiMesh.new()
+	_ruts.transform_format = MultiMesh.TRANSFORM_3D
+	_ruts.mesh = quad
+	_ruts.instance_count = RUTS
+	for i in RUTS:
+		_ruts.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * 0.0001), Vector3(0, -1000, 0)))
+	_rut_node = MultiMeshInstance3D.new()
+	_rut_node.multimesh = _ruts
+	_rut_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_rut_node.custom_aabb = AABB(Vector3(-1e6, -500, -1e6), Vector3(2e6, 1000, 2e6))
+	add_child(_rut_node)
+
+
+func _emitter(rear: bool) -> GPUParticles3D:
+	var tex := GradientTexture2D.new()
+	tex.fill = GradientTexture2D.FILL_RADIAL
+	tex.fill_from = Vector2(0.5, 0.5)
+	tex.fill_to = Vector2(0.5, 0.0)
+	tex.width = 64
+	tex.height = 64
+	var g := Gradient.new()
+	g.set_color(0, Color(1, 1, 1, 0.75))
+	g.set_color(1, Color(1, 1, 1, 0))
+	tex.gradient = g
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = tex
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.7, 0.7)
+	quad.material = mat
+	var pm := ParticleProcessMaterial.new()
+	pm.direction = Vector3(0, 0.6, 1)
+	pm.spread = 16.0
+	pm.initial_velocity_min = 2.0
+	pm.initial_velocity_max = 5.0
+	pm.gravity = Vector3(0, -5.0, 0)
+	pm.damping_min = 0.8
+	pm.damping_max = 1.6
+	pm.scale_min = 0.5
+	pm.scale_max = 1.3
+	var grow := Curve.new()
+	grow.add_point(Vector2(0, 0.35))
+	grow.add_point(Vector2(1, 1.8))
+	grow.max_value = 2.0
+	var ct := CurveTexture.new()
+	ct.curve = grow
+	pm.scale_curve = ct
+	var fade := Gradient.new()
+	fade.set_color(0, Color(0.87, 0.68, 0.45, 0.7))
+	fade.set_color(1, Color(0.90, 0.74, 0.54, 0.0))
+	var ft := GradientTexture1D.new()
+	ft.gradient = fade
+	pm.color_ramp = ft
+	var e := GPUParticles3D.new()
+	e.amount = 130 if rear else 45
+	e.lifetime = 1.1
+	e.process_material = pm
+	e.draw_pass_1 = quad
+	e.amount_ratio = 0.0
+	e.visibility_aabb = AABB(Vector3(-25, -10, -25), Vector3(50, 25, 50))
+	e.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return e
+
+
+func rebase(dx: float, dz: float) -> void:
+	_rut_node.position -= Vector3(dx, 0, dz)
+
+
+func update() -> void:
+	for i in 4:
+		var hub := sim.pos + sim.basis * sim.hub_local(i)
+		var on := sim.grounded(i)
+		var slip := absf(sim.slip_speed[i])
+		var spray := clampf(slip / 9.0 + sim.speed() / 55.0 + absf(sin(sim.alpha[i])) * sim.speed() / 25.0, 0.0, 1.0) * (0.45 + sim.soft[i])
+		var e := _dust[i]
+		e.emitting = on and spray > 0.05
+		e.amount_ratio = clampf(spray, 0.0, 1.0)
+		var contact := hub - sim.basis.y * (sim.radius[i] * 0.85)
+		# the wheel throws sand against the direction its tread moves
+		var back := sim.basis if sim.slip_speed[i] >= 0.0 else sim.basis.rotated(sim.basis.y, PI)
+		e.global_transform = Transform3D(back, contact)
+		(e.process_material as ParticleProcessMaterial).initial_velocity_max = 2.5 + minf(slip, 14.0) * 0.75
+		_rut(i, on, hub)
+
+
+func _rut(i: int, on: bool, hub: Vector3) -> void:
+	if not on:
+		_last[i] = null
+		return
+	var x := sim.origin_x + hub.x
+	var z := sim.origin_z + hub.z
+	var here := hub - _rut_node.position
+	here.y = sim.ground.height(x, z) + 0.045
+	if _last[i] == null:
+		_last[i] = here
+		return
+	var d: Vector3 = here - _last[i]
+	var length := d.length()
+	if length < STEP:
+		return
+	if length < 4.0:
+		var n := sim.ground.normal(x, z)
+		var side := d.normalized().cross(n).normalized()
+		var width := 0.20 if i < 2 else 0.34
+		_ruts.set_instance_transform(_next, Transform3D(Basis(side * width, n, -d), (here + _last[i]) * 0.5))
+		_next = (_next + 1) % RUTS
+	_last[i] = here
