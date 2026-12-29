@@ -21,12 +21,13 @@ func _init(car: BuggySim) -> void:
 	var quad := PlaneMesh.new()
 	quad.size = Vector2(1, 1)
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.30, 0.17, 0.08, 0.34)
+	m.vertex_color_use_as_albedo = true
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	quad.material = m
 	_ruts = MultiMesh.new()
 	_ruts.transform_format = MultiMesh.TRANSFORM_3D
+	_ruts.use_colors = true
 	_ruts.mesh = quad
 	_ruts.instance_count = RUTS
 	for i in RUTS:
@@ -76,8 +77,8 @@ func _emitter(rear: bool) -> GPUParticles3D:
 	ct.curve = grow
 	pm.scale_curve = ct
 	var fade := Gradient.new()
-	fade.set_color(0, Color(0.87, 0.68, 0.45, 0.7))
-	fade.set_color(1, Color(0.90, 0.74, 0.54, 0.0))
+	fade.set_color(0, Color(1, 1, 1, 0.7))
+	fade.set_color(1, Color(1, 1, 1, 0.0))
 	var ft := GradientTexture1D.new()
 	ft.gradient = fade
 	pm.color_ramp = ft
@@ -101,7 +102,7 @@ func update() -> void:
 		var hub := sim.pos + sim.basis * sim.hub_local(i)
 		var on := sim.grounded(i)
 		var slip := absf(sim.slip_speed[i])
-		var spray := clampf(slip / 9.0 + sim.speed() / 55.0 + absf(sin(sim.alpha[i])) * sim.speed() / 25.0, 0.0, 1.0) * (0.45 + sim.soft[i])
+		var spray := clampf(slip / 9.0 + sim.speed() / 55.0 + absf(sin(sim.alpha[i])) * sim.speed() / 25.0, 0.0, 1.0) * (0.45 + sim.soft[i]) * sim.surfaces[i].dust
 		var e := _dust[i]
 		e.emitting = on and spray > 0.05
 		e.amount_ratio = clampf(spray, 0.0, 1.0)
@@ -109,7 +110,9 @@ func update() -> void:
 		# the wheel throws sand against the direction its tread moves
 		var back := sim.basis if sim.slip_speed[i] >= 0.0 else sim.basis.rotated(sim.basis.y, PI)
 		e.global_transform = Transform3D(back, contact)
-		(e.process_material as ParticleProcessMaterial).initial_velocity_max = 2.5 + minf(slip, 14.0) * 0.75
+		var pm := e.process_material as ParticleProcessMaterial
+		pm.initial_velocity_max = 2.5 + minf(slip, 14.0) * 0.75
+		pm.color = sim.surfaces[i].color.linear_to_srgb().lightened(0.18)
 		_rut(i, on, hub)
 
 
@@ -128,10 +131,16 @@ func _rut(i: int, on: bool, hub: Vector3) -> void:
 	var length := d.length()
 	if length < STEP:
 		return
-	if length < 4.0:
+	# loose ground is pressed into ruts, hard ground takes rubber from a sliding tyre
+	var s := sim.surfaces[i]
+	var loose := clampf((s.roll - 0.4) / 0.5, 0.0, 1.0)
+	var slide := clampf(absf(sim.slip_speed[i]) / 5.0 + absf(sin(sim.alpha[i])) * sim.speed() / 9.0 - 0.25, 0.0, 1.0)
+	var mark := Color(s.color.darkened(0.7), 0.42 * loose) if loose > 0.15 else Color(0.03, 0.03, 0.03, 0.55 * slide)
+	if length < 4.0 and mark.a > 0.03:
 		var n := sim.ground.normal(x, z)
 		var side := d.normalized().cross(n).normalized()
 		var width := 0.20 if i < 2 else 0.34
 		_ruts.set_instance_transform(_next, Transform3D(Basis(side * width, n, -d), (here + _last[i]) * 0.5))
+		_ruts.set_instance_color(_next, mark)
 		_next = (_next + 1) % RUTS
 	_last[i] = here

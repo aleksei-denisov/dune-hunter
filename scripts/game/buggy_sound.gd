@@ -15,7 +15,7 @@ var _loaded := false
 
 
 func _init() -> void:
-	var names := ["grass", "wind", "turbo"]
+	var names := ["grass", "wind", "turbo", "road", "skid"]
 	for a in ANCHORS:
 		names.append("flat4_%d_drive" % a)
 		names.append("flat4_%d_coast" % a)
@@ -76,7 +76,17 @@ func update(sim: BuggySim, dt: float) -> void:
 			contact += 0.25
 			slip = maxf(slip, absf(sim.slip_speed[i]))
 	var v := sim.speed()
-	_loop("grass", contact * (0.24 * smoothstep(0.3, 16.0, v) + 0.16 * smoothstep(1.0, 10.0, slip)), 0.6 + v / 60.0 + slip / 60.0)
+	var paved := 0.0
+	var scrub := 0.0
+	for i in 4:
+		var firm := 1.0 - clampf((sim.surfaces[i].roll - 0.4) / 0.5, 0.0, 1.0)
+		paved += 0.25 * firm
+		if sim.grounded(i):
+			var use := maxf(absf(sim.alpha[i]) / 0.10, absf(sim.kappa[i]) / 0.14)
+			scrub = maxf(scrub, firm * smoothstep(0.9, 2.2, use) * smoothstep(1.0, 7.0, sim.speed() + slip))
+	_loop("road", contact * paved * 0.26 * smoothstep(0.5, 25.0, v), 0.6 + v / 60.0)
+	_loop("skid", 0.22 * scrub, 0.8 + v / 120.0)
+	_loop("grass", contact * (1.0 - 0.85 * paved) * (0.24 * smoothstep(0.3, 16.0, v) + 0.16 * smoothstep(1.0, 10.0, slip)), 0.6 + v / 60.0 + slip / 60.0)
 	_loop("wind", 0.24 * smoothstep(6.0, 45.0, v), 0.7 + v / 70.0)
 	_loop("turbo", 0.09 * minf(sim.boost, 2.0) * (0.3 + 0.7 * rev), 0.5 + 0.4 * sim.boost + 0.4 * rev)
 	# lifting off with the turbo spun up opens the vent

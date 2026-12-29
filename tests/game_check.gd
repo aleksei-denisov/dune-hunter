@@ -136,7 +136,7 @@ func _run() -> void:
 		most = maxi(most, main.terrain._tiles.size())
 		var k := Vector3i(0, floori(at.x / 64.0), floori(at.y / 64.0))
 		var covered := false
-		for level in 5:
+		for level in Terrain.LEVELS:
 			covered = covered or main.terrain._tiles.has(Vector3i(level, k.y >> level, k.z >> level))
 		if not covered:
 			hole += 1
@@ -144,8 +144,16 @@ func _run() -> void:
 	check(jump < 1.5 and probe.gap < 1.0 and probe.cam < 25.0, "no jumps (%.2f m a frame, model %.2f m behind, camera within %.1f m)" % [jump, probe.gap, probe.cam])
 	check(hole == 0, "ground always there")
 	check(most < 220, "old ground is freed, %d tiles at most" % most)
+	var country: int = main.field.region_at(sim.world_x(), sim.world_z())
 	await tap(KEY_N)
 	await wait(30)
+	check(main.field.region_at(sim.world_x(), sim.world_z()) == (country + 1) % 6, "N goes to the next kind of country: %s" % main.hud.region)
+	await tap(KEY_L)
+	guard = 0
+	while main.map._span != MiniMap.SPANS[2] and guard < 3000:
+		guard += 1
+		await process_frame
+	check(main.map.mode == 2 and main.map._span == MiniMap.SPANS[2], "L shows the far map")
 	check(Vector2(sim.world_x(), sim.world_z()).distance_to(last) > 100, "N jumps to another place")
 	main.queue_free()
 	# --fixed-fps runs faster than the clock, the audio thread does not:

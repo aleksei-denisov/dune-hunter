@@ -2,17 +2,18 @@ class_name Terrain
 extends Node3D
 ## Endless ground mesh. A quadtree of tiles around the camera: 1 m grid next
 ## to the buggy, up to 16 m far away. Tiles are built on worker threads from
-## DuneField as you drive, and freed behind you. Nothing is saved.
+## WorldField as you drive, and freed behind you. Nothing is saved.
 
 const QUADS := 64             # per tile side
 const BASE := 64.0            # m, size of the finest tile
-const LEVELS := 5             # 64 .. 1024 m
+const LEVELS := 6             # 64 .. 2048 m
 const ROOTS := 2              # coarse tiles kept on every side
 const SPLIT := 1.15           # a tile splits when the camera is closer than this many sizes
-const JOBS := 4               # tiles built at once
 const ATTACH_PER_FRAME := 2
+enum {TUFT, BUSH, STONE}
 
-var field: DuneField
+var field: WorldField
+var _at_once := clampi(OS.get_processor_count() - 2, 2, 6)     # tiles built at the same time
 var origin_x := 0.0
 var origin_z := 0.0
 var _tiles := {}              # Vector3i(level, ix, iz) -> MeshInstance3D
@@ -22,11 +23,11 @@ var _queue: Array = []
 var _last := Vector2(INF, INF)
 var _indices := PackedInt32Array()
 var _material: ShaderMaterial
-var _tuft: ArrayMesh
+var _meshes: Array[ArrayMesh] = []
 
 
-func _init(dunes: DuneField) -> void:
-	field = dunes
+func _init(world: WorldField) -> void:
+	field = world
 	_material = ShaderMaterial.new()
 	_material.shader = load("res://scripts/game/sand.gdshader")
 	var tex := NoiseTexture2D.new()
@@ -43,7 +44,7 @@ func _init(dunes: DuneField) -> void:
 		for x in side - 1:
 			var a := z * side + x
 			_indices.append_array([a, a + 1, a + side, a + 1, a + side + 1, a + side])
-	_tuft = _make_tuft()
+	_meshes = [_blades(9, 0.22, 0.55, 0.035), _blades(22, 0.45, 0.95, 0.05), _stone()]
 
 
 func ready_ratio() -> float:
@@ -54,6 +55,11 @@ func ready_ratio() -> float:
 		if _tiles.has(k):
 			n += 1
 	return float(n) / _wanted.size()
+
+
+## The finest ground is drawn at this place.
+func is_fine(x: float, z: float) -> bool:
+	return _tiles.has(Vector3i(0, floori(x / BASE), floori(z / BASE)))
 
 
 func rebase(dx: float, dz: float) -> void:
@@ -86,7 +92,7 @@ func update(x: float, z: float) -> void:
 				_queue.append(k)
 		_queue.sort_custom(func(a, b): return _distance(a, x, z) < _distance(b, x, z))
 		_drop_old()
-	while _jobs.size() < JOBS and not _queue.is_empty():
+	while _jobs.size() < _at_once and not _queue.is_empty():
 		var k: Vector3i = _queue.pop_front()
 		var out := []
 		_jobs[k] = [WorkerThreadPool.add_task(_build.bind(k, out)), out]
@@ -128,7 +134,7 @@ func _collect() -> void:
 
 func _attach(k: Vector3i, out: Array) -> void:
 	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out[0])
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out[0], [], {}, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 	mesh.surface_set_material(0, _material)
 	var node := MeshInstance3D.new()
 	node.mesh = mesh
@@ -137,17 +143,19 @@ func _attach(k: Vector3i, out: Array) -> void:
 	add_child(node)
 	_tiles[k] = node
 	_place(k)
-	var plants: Array = out[1]
-	if not plants.is_empty():
+	for list in out[1]:
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = _tuft
-		mm.instance_count = plants.size()
-		for i in plants.size():
-			mm.set_instance_transform(i, plants[i])
+		mm.use_colors = true
+		mm.mesh = _meshes[list[0]]
+		mm.instance_count = list[1].size()
+		for i in list[1].size():
+			mm.set_instance_transform(i, list[1][i])
+			mm.set_instance_color(i, list[2][i])
 		var inst := MultiMeshInstance3D.new()
 		inst.multimesh = mm
-		inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if list[0] != STONE or k.x > 0:
+			inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		node.add_child(inst)
 
 
@@ -182,15 +190,28 @@ func _build(k: Vector3i, out: Array) -> void:
 	var side := QUADS + 3
 	var h := PackedFloat32Array()
 	h.resize(side * side)
+	var shares := []
+	var lines := PackedVector4Array()
+	shares.resize(side * side)
+	lines.resize(side * side)
 	for j in side:
 		for i in side:
-			h[j * side + i] = field.height(x0 + (i - 1) * step, z0 + (j - 1) * step)
+			var c := j * side + i
+			var x := x0 + (i - 1) * step
+			var z := z0 + (j - 1) * step
+			shares[c] = field.regions(x, z)
+			lines[c] = field.roads(x, z)
+			h[c] = field._with_roads(x, z, field._land(x, z, shares[c], lines[c]), lines[c])
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
-	verts.resize(side * side)
-	normals.resize(side * side)
-	colors.resize(side * side)
+	var uv := PackedVector2Array()
+	var uv2 := PackedVector2Array()
+	var road := PackedFloat32Array()
+	for a in [verts, normals, colors, uv, uv2]:
+		a.resize(side * side)
+	road.resize(side * side * 4)
+	var s := Surface.new()
 	for j in side:
 		for i in side:
 			# the outer ring is a skirt: the edge again, pulled down, hides cracks between levels
@@ -198,54 +219,119 @@ func _build(k: Vector3i, out: Array) -> void:
 			var cj := clampi(j, 1, QUADS + 1)
 			var c := cj * side + ci
 			var n := j * side + i
-			var skirt := step * 0.7 if ci != i or cj != j else 0.0
+			var skirt := step * 1.2 if ci != i or cj != j else 0.0
 			var x := (ci - 1) * step
 			var z := (cj - 1) * step
 			verts[n] = Vector3(x, h[c] - skirt, z)
 			normals[n] = Vector3(h[c - 1] - h[c + 1], 2.0 * step, h[c - side] - h[c + side]).normalized()
-			colors[n] = Color(field.softness(x0 + x, z0 + z), 0, 0)
+			field.surface_of(x0 + x, z0 + z, h[c], normals[n].y, shares[c], lines[c], s, false)
+			colors[n] = s.color
+			uv[n] = Vector2(s.ripple, s.crack)
+			uv2[n] = Vector2(s.cover, 0)
+			for q in 4:
+				road[n * 4 + q] = lines[c][q]
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = uv
+	arrays[Mesh.ARRAY_TEX_UV2] = uv2
+	arrays[Mesh.ARRAY_CUSTOM0] = road
 	arrays[Mesh.ARRAY_INDEX] = _indices
 	out.append(arrays)
-	out.append(_plants(k, x0, z0) if k.x < 3 else [])
+	out.append(_scatter(k, x0, z0, size) if k.x < 3 else [])
 
 
-## Dry grass on firm ground: something to judge speed and distance by.
-func _plants(k: Vector3i, x0: float, z0: float) -> Array:
-	var list := []
+## Grass, bushes and the boulders the wheels feel: [mesh index, transforms, colours].
+func _scatter(k: Vector3i, x0: float, z0: float, size: float) -> Array:
+	var lists := [[TUFT, [], []], [BUSH, [], []], [STONE, [], []]]
 	var rng := RandomNumberGenerator.new()
 	var cells := 1 << k.x
 	for cz in cells:
 		for cx in cells:
 			rng.seed = hash(Vector2i(k.y * cells + cx, k.z * cells + cz))
-			for i in 14:
-				var x := cx * BASE + rng.randf() * BASE
-				var z := cz * BASE + rng.randf() * BASE
+			var w := field.regions(x0 + (cx + 0.5) * BASE, z0 + (cz + 0.5) * BASE)
+			var tries := int(12 + 75 * w[WorldField.STEPPE] + 10 * w[WorldField.ROCKY])
+			for i in tries:
+				var x := (cx + rng.randf()) * BASE
+				var z := (cz + rng.randf()) * BASE
 				var s := rng.randf_range(0.5, 1.3)
 				var a := rng.randf() * TAU
-				if field.softness(x0 + x, z0 + z) < 0.34:
-					list.append(Transform3D(Basis(Vector3.UP, a).scaled(Vector3.ONE * s), Vector3(x, field.height(x0 + x, z0 + z) - 0.03, z)))
-	return list
+				var luck := rng.randf()
+				var at := field.regions(x0 + x, z0 + z)
+				# nothing grows on the lake, in high mountains or on roads
+				var chance := at[WorldField.STEPPE] + 0.5 * at[WorldField.ROCKY] + 0.45 * at[WorldField.CANYON] + 0.4 * at[WorldField.MOUNTAINS]
+				if at[WorldField.DUNES] > 0.3:
+					chance += at[WorldField.DUNES] * (1.0 if field.dunes.softness(x0 + x, z0 + z) < 0.34 else 0.0)
+				var r := field.roads(x0 + x, z0 + z)
+				if luck > chance or minf(absf(r.x), absf(r.y)) < 6.0:
+					continue
+				var y := field.bare_height(x0 + x, z0 + z)
+				if at[WorldField.MOUNTAINS] > 0.5 and y > 80.0:
+					continue
+				var green := at[WorldField.STEPPE]
+				var list: Array = lists[1] if luck < chance * 0.16 else lists[0]
+				list[1].append(Transform3D(Basis(Vector3.UP, a).scaled(Vector3.ONE * s), Vector3(x, y - 0.03, z)))
+				list[2].append(Color("8a7b3f").lerp(Color("7f8a3a"), green * rng.randf()).srgb_to_linear())
+	var b := WorldField.BOULDER
+	for cz in range(floori(z0 / b), floori((z0 + size) / b) + 1):
+		for cx in range(floori(x0 / b), floori((x0 + size) / b) + 1):
+			var st := field.boulder(cx, cz)
+			if st.x < x0 or st.y < z0 or st.x >= x0 + size or st.y >= z0 + size or st.w > 0.72:
+				continue
+			var w := field.regions(st.x, st.y)
+			if w[WorldField.DUNES] + w[WorldField.LAKE] >= 0.95:
+				continue
+			var tall := field.boulder_height(st.z, st.w, field.boulder_density(w, field.roads(st.x, st.y), field.river(st.x, st.y)))
+			if tall < 0.05:
+				continue
+			var n := field.normal_bare(st.x, st.y)
+			var basis_ := Basis(Vector3(st.z, -st.z * n.x / n.y, 0), Vector3(0, tall, 0), Vector3(0, -st.z * n.z / n.y, st.z))
+			lists[2][1].append(Transform3D(basis_, Vector3(st.x - x0, field.bare_height(st.x, st.y), st.y - z0)))
+			lists[2][2].append((Color("8d857a").lerp(Color("a85a38"), w[WorldField.CANYON]) * (0.8 + 0.4 * st.w)).srgb_to_linear())
+	return lists.filter(func(l): return not l[1].is_empty())
 
 
-static func _make_tuft() -> ArrayMesh:
+static func _blades(count: int, spread: float, tall: float, wide: float) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i in 9:
-		var a := i * TAU / 9.0
+	for i in count:
+		var a := i * TAU / count * 1.0 + (i % 2) * 0.3
 		var out := Vector3(cos(a), 0, sin(a))
-		var w := Vector3(-out.z, 0, out.x) * 0.035
+		var w := Vector3(-out.z, 0, out.x) * wide
 		st.set_normal(Vector3.UP)
 		st.add_vertex(out * 0.05 - w)
 		st.add_vertex(out * 0.05 + w)
-		st.add_vertex(out * (0.22 + 0.1 * (i % 3)) + Vector3.UP * (0.55 - 0.1 * (i % 3)))
+		st.add_vertex(out * (spread + 0.1 * (i % 3)) + Vector3.UP * tall * (1.0 - 0.18 * (i % 3)))
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color("8a7b3f")
+	m.vertex_color_use_as_albedo = true
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	st.set_material(m)
+	return st.commit()
+
+
+## The same dome the physics uses, with a rough skin.
+static func _stone() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
+	var rings := 4
+	var around := 9
+	var at := func(r: int, a: int) -> Vector3:
+		var d := float(r) / rings
+		var wob := 1.0 + 0.09 * sin(a * 2.4 + r * 1.7) if r > 0 else 1.0
+		var t := (a % around) * TAU / around + r * 0.35
+		return Vector3(cos(t) * d * wob, 1.0 - d * d - (0.12 if r == rings else 0.0), sin(t) * d * wob)
+	for r in rings:
+		for a in around:
+			for v in [at.call(r, a), at.call(r + 1, a), at.call(r + 1, a + 1), at.call(r, a), at.call(r + 1, a + 1), at.call(r, a + 1)]:
+				st.add_vertex(v)
+	st.generate_normals()
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.roughness = 0.95
 	st.set_material(m)
 	return st.commit()
 

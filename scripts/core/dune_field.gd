@@ -1,9 +1,7 @@
 class_name DuneField
 extends Ground
-## The endless desert as a function of position: nothing is stored, any point
-## can be asked at any time, the same seed always gives the same world.
-## Physics and terrain mesh both read this function. It has no mutable state,
-## so worker threads may call it too.
+## An endless sea of dunes as a function of position. WorldField uses it for its
+## dune regions. No mutable state, so worker threads may call it.
 ##
 ## Layers: broad hills, long wind-blown dunes (gentle windward side, crest,
 ## steep slip face), smaller cross dunes, patches of whoops, fine unevenness.
@@ -56,7 +54,12 @@ func _dune_height(x: float, z: float) -> float:
 
 
 func height(x: float, z: float) -> float:
-	var h := _hills.get_noise_2d(x, z) * HILLS
+	return _hills.get_noise_2d(x, z) * HILLS + shape(x, z)
+
+
+## The dunes alone, without the broad hills they lie on.
+func shape(x: float, z: float) -> float:
+	var h := 0.0
 	# main dunes: two flanks, joined by a smooth minimum that rounds the crest
 	var f := _wave(x, z)
 	var wind_side := pow(f / CREST, 1.5)

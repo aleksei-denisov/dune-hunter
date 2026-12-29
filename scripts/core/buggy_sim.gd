@@ -56,6 +56,8 @@ var fx_w := PackedFloat64Array([0, 0, 0, 0])
 var fy_w := PackedFloat64Array([0, 0, 0, 0])
 var slip_speed := PackedFloat64Array([0, 0, 0, 0])  # m/s the tread moves over the sand
 var soft := PackedFloat64Array([0, 0, 0, 0])
+var peak := PackedFloat64Array([1, 1, 1, 1])      # slip of best grip, times that on sand
+var surfaces: Array[Surface] = [Surface.new(), Surface.new(), Surface.new(), Surface.new()]
 var spin_angle := PackedFloat64Array([0, 0, 0, 0])  # rad, for drawing
 var abs_mod := PackedFloat64Array([1, 1, 1, 1])
 var _plane_p := PackedVector3Array()
@@ -292,13 +294,13 @@ func _curve(s: float) -> float:
 
 func _mu(i: int) -> float:
 	var over := fz[i] / _static_load[i] - 1.0
-	return _mu0[i] * (1.0 - p.soft_grip_loss * soft[i]) * clampf(1.0 - p.load_sensitivity * over, 0.6, 1.15)
+	return _mu0[i] * surfaces[i].grip * (1.0 - p.soft_grip_loss * soft[i]) * clampf(1.0 - p.load_sensitivity * over, 0.6, 1.15)
 
 
 ## Combined slip: [Fx, Fy] for slip ratio k and slip angle al.
 func _tyre(i: int, k: float, al: float) -> Vector2:
-	var sx := k / p.tire_kappa_peak
-	var sy := tan(clampf(al, -1.45, 1.45)) / tan(_apeak[i])
+	var sx := k / (p.tire_kappa_peak * peak[i])
+	var sy := tan(clampf(al, -1.45, 1.45)) / tan(_apeak[i] * peak[i])
 	var s := sqrt(sx * sx + sy * sy)
 	if s < 1e-6 or fz[i] <= 0.0:
 		return Vector2.ZERO
@@ -307,7 +309,7 @@ func _tyre(i: int, k: float, al: float) -> Vector2:
 
 
 func front_cornering_stiffness() -> float:
-	var d := p.tire_c * _xpeak / tan(p.tire_alpha_peak_front)
+	var d := p.tire_c * _xpeak / tan(p.tire_alpha_peak_front * (peak[0] + peak[1]) * 0.5)
 	return maxf((_mu(0) * fz[0] + _mu(1) * fz[1]) * d, 1.0)
 
 
@@ -413,14 +415,19 @@ func _probe_ground(dt: float) -> void:
 		var c := pos + basis * _hub_local(i)
 		var x := origin_x + c.x
 		var z := origin_z + c.z
-		_plane_p[i] = Vector3(c.x, ground.height(x, z), c.z)
+		var gh := ground.height(x, z)
+		_plane_p[i] = Vector3(c.x, gh, c.z)
 		_plane_n[i] = ground.normal(x, z)
-		soft[i] = ground.softness(x, z)
+		var s := surfaces[i]
+		ground.surface(x, z, gh, _plane_n[i].y, s)
+		soft[i] = s.soft
+		peak[i] = s.peak
+		var loose := clampf((s.roll - 0.4) / 0.6, 0.0, 1.0)     # nobody digs into rock or asphalt
 		# sand: the wheel sinks with load, digs in while it spins, leaves the hole as it rolls on
 		var load_f := clampf(fz[i] / _static_load[i], 0.0, 2.0)
 		var rolled := (vel - _plane_n[i] * vel.dot(_plane_n[i])).length()
-		dig[i] += dt * (0.022 * (0.25 + soft[i]) * minf(absf(slip_speed[i]), 14.0) * minf(load_f, 1.2) - dig[i] * rolled / 1.6)
-		dig[i] = clampf(dig[i], 0.0, DIG_MAX * (0.3 + 0.7 * soft[i]))
+		dig[i] += dt * (0.022 * loose * (0.25 + soft[i]) * minf(absf(slip_speed[i]), 14.0) * minf(load_f, 1.2) - dig[i] * rolled / 1.6)
+		dig[i] = clampf(dig[i], 0.0, DIG_MAX * loose * (0.3 + 0.7 * soft[i]))
 		var want := SINK_SOFT * soft[i] * load_f + dig[i]
 		sink[i] = lerpf(sink[i], want, 1.0 - exp(-dt * 12.0))
 	var cx := origin_x + pos.x
@@ -546,9 +553,9 @@ func _substep(h: float) -> void:
 		var share := (df * front_ratio if i < 2 else 1.0 - df) * 0.5
 		var pedal := maxf(brake, hold) * p.brake_force * radius[i] * 0.5 * (p.brake_bias_front if i < 2 else 1.0 - p.brake_bias_front)
 		if abs_on and brake > 0.05 and absf(vl[i]) > 2.0:
-			if kappa[i] < -p.tire_kappa_peak * 1.25:
+			if kappa[i] < -p.tire_kappa_peak * peak[i] * 1.25:
 				abs_mod[i] = maxf(abs_mod[i] - h * 14.0, 0.15)
-			elif kappa[i] > -p.tire_kappa_peak * 0.8:
+			elif kappa[i] > -p.tire_kappa_peak * peak[i] * 0.8:
 				abs_mod[i] = minf(abs_mod[i] + h * 7.0, 1.0)
 		else:
 			abs_mod[i] = 1.0
@@ -586,7 +593,7 @@ func _substep(h: float) -> void:
 		fy_w[i] = t.y
 		# sand pushes back: more when soft or dug in, less when the wheel planes over it
 		var planing := lerpf(1.0, 0.6, smoothstep(4.0, 20.0, absf(vl[i])))
-		var crr := p.roll_firm * (1.0 + pow(vl[i] / 40.0, 2.0)) + p.roll_soft * soft[i] * planing + 1.8 * dig[i]
+		var crr := p.roll_firm * surfaces[i].roll * (1.0 + pow(vl[i] / 40.0, 2.0)) + p.roll_soft * soft[i] * planing + 1.8 * dig[i]
 		var roll := fz[i] * crr * clampf(vl[i] / 0.5, -1.0, 1.0)
 		var long_f := fwd_w[i] * (t.x - roll)
 		var side_f := side_w[i] * t.y
@@ -649,7 +656,7 @@ func _substep(h: float) -> void:
 		var excess := 0.0
 		for i in 4:
 			if _driven(i) and fz[i] > 0.0:
-				var over := kappa[i] * signf(ratio if ratio != 0.0 else 1.0) - p.tire_kappa_peak * 1.15
+				var over := kappa[i] * signf(ratio if ratio != 0.0 else 1.0) - p.tire_kappa_peak * peak[i] * 1.15
 				if absf(vl[i]) < 4.0 and absf(slip_speed[i]) < 1.2:
 					over = 0.0
 				excess = maxf(excess, over)

@@ -23,8 +23,8 @@ static func angle(car: BuggySim, input: float) -> float:
 	if car.fz[0] + car.fz[1] < 200.0:
 		# front wheels in the air: point them where the buggy is flying
 		return clampf(atan2(car.vy, car.vx) + 0.25 * input, -p.max_steer, p.max_steer)
-	var curve := input * minf(1.0 / TIGHTEST, ASK * p.tire_mu_front * BuggySim.G / (v * v))
-	var peak := p.tire_alpha_peak_front * 1.1
+	var curve := input * minf(1.0 / TIGHTEST, ASK * p.tire_mu_front * (car.surfaces[0].grip + car.surfaces[1].grip) * 0.5 * BuggySim.G / (v * v))
+	var peak := p.tire_alpha_peak_front * (car.peak[0] + car.peak[1]) * 0.55
 	var force := p.mass * v * v * curve * p.b() / p.wheelbase
 	var slip := clampf(force / car.front_cornering_stiffness() + YAW_GAIN * (v * curve - car.yaw_rate), -peak, peak)
 	var travel := atan2(car.vy + p.a() * car.yaw_rate, maxf(car.vx, 1.0))

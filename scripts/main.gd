@@ -4,17 +4,19 @@ extends Node3D
 const REBASE := 1024.0        # m from the local origin before it moves along
 const CAMERAS := ["сзади", "дальняя", "из кабины"]
 
-var field: DuneField
+var field: WorldField
 var sim: BuggySim
 var view: BuggyView
 var terrain: Terrain
 var effects: SandEffects
 var sound: BuggySound
 var hud: Hud
+var map: MiniMap
 var camera: Camera3D
 var garage: Garage
 var setups_file := "user://setups.json"
 var wheel := SteeringWheel.new()
+var _road: RoadDriver
 var cam_mode := 0
 var _steer := 0.0
 var _cam_dir := Vector3.FORWARD
@@ -22,15 +24,17 @@ var _cam_y := 0.0
 var _shake := 0.0
 # self-check: DH_SHOT=file.png DH_TIME=8 DH_CAM=0 DH_AT=x,z drives by itself and saves a picture
 var _shot := OS.get_environment("DH_SHOT")
+# DH_REGION=0..5 starts in that country, DH_ROAD=axis,line,metre on that road, DH_MAP=0..2 sets the map
 # DH_GARAGE=tab opens the setup window and saves it as file.png.garage.png
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
 var _time := 0.0
 var _frames := 0
 var _worst := 0.0
+var _coarse := 0           # frames without the finest ground under the buggy
 
 
 func _ready() -> void:
-	field = DuneField.new()
+	field = WorldField.new()
 	sim = BuggySim.new(BuggyParams.load_json("res://data/vehicles/buggy.json"), field)
 	var store := SetupStore.new(sim.p, Garage.keys(), setups_file if not _auto else "user://setups_auto.json")
 	store.load_current(sim.p)
@@ -48,12 +52,14 @@ func _ready() -> void:
 	sound = BuggySound.new()
 	add_child(sound)
 	camera = Camera3D.new()
-	camera.far = 4000.0
+	camera.far = 7000.0
 	add_child(camera)
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	hud = Hud.new(sim)
 	layer.add_child(hud)
+	map = MiniMap.new(field, sim)
+	layer.add_child(map)
 	if OS.get_environment("DH_GARAGE") != "":
 		garage.show()
 		garage.find_children("*", "TabContainer", true, false)[0].current_tab = int(OS.get_environment("DH_GARAGE"))
@@ -61,8 +67,19 @@ func _ready() -> void:
 	var at := OS.get_environment("DH_AT").split_floats(",")
 	if at.size() == 2:
 		_spawn(at[0], at[1])
+	elif OS.get_environment("DH_ROAD") != "":
+		var r := OS.get_environment("DH_ROAD").split_floats(",")
+		_road = RoadDriver.new(field, int(r[0]), int(r[1]))
+		var p := _road.point(r[2])
+		_place(p.x, p.y, _road.heading(r[2]))
+	elif OS.get_environment("DH_REGION") != "":
+		var kind := int(OS.get_environment("DH_REGION"))
+		var heart := field.find_region(kind, 0, 0)
+		_spawn(heart.x, heart.y)
 	else:
-		_spawn(0, 0)
+		_start_on_road()
+	if OS.get_environment("DH_MAP") != "":
+		map.mode = int(OS.get_environment("DH_MAP"))
 
 
 func _light() -> void:
@@ -87,7 +104,7 @@ func _light() -> void:
 	env.ambient_light_energy = 0.7
 	env.fog_enabled = true
 	env.fog_light_color = Color("e2c9a4")
-	env.fog_density = 0.00075
+	env.fog_density = 0.00042
 	env.fog_sky_affect = 0.0
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	var we := WorldEnvironment.new()
@@ -95,22 +112,28 @@ func _light() -> void:
 	add_child(we)
 
 
+## The first asphalt road near the middle of the world.
+func _start_on_road() -> void:
+	for line in [0, 1, -1, 2, -2, 3, -3]:
+		for axis in 2:
+			if field.road_kind(axis, line) == WorldField.ASPHALT:
+				_road = RoadDriver.new(field, axis, line)
+				var at := _road.point(0.0)
+				_place(at.x, at.y, _road.heading(0.0))
+				return
+	_spawn(0, 0)
+
+
+func _next_region() -> void:
+	var here := field.region_at(sim.world_x(), sim.world_z())
+	var at := field.find_region((here + 1) % 6, sim.world_x(), sim.world_z())
+	_spawn(at.x, at.y)
+
+
 ## Put the buggy on firm, fairly level sand near the given point.
 func _spawn(x: float, z: float) -> void:
-	var best := INF
-	var bx := x
-	var bz := z
-	for i in 80:
-		var a := i * 2.4
-		var r := 5.0 * sqrt(float(i)) * 2.0
-		var px := x + cos(a) * r
-		var pz := z + sin(a) * r
-		var cost := (1.0 - field.normal(px, pz, 2.0).y) * 30.0 + field.softness(px, pz) + r * 0.002
-		if cost < best:
-			best = cost
-			bx = px
-			bz = pz
-	_place(bx, bz, 1.2)
+	var at := field.level_spot(x, z)
+	_place(at.x, at.y, 1.2)
 
 
 func _place(x: float, z: float, heading: float) -> void:
@@ -137,7 +160,11 @@ func _physics_process(dt: float) -> void:
 	var turn := 0.0
 	if _auto:
 		gas = 1.0 if sim.vx < 20.0 else 0.0
-		turn = clampf(wrapf(1.2 + 0.35 * sin(_time * 0.5) - sim.heading(), -PI, PI) * 2.0, -1, 1)
+		if _road:
+			gas = 1.0 if sim.vx < minf(26.0, _road.safe_speed(sim)) else 0.0
+			turn = _road.steer(sim)
+		else:
+			turn = clampf(wrapf(1.2 + 0.35 * sin(_time * 0.5) - sim.heading(), -PI, PI) * 2.0, -1, 1)
 	else:
 		gas = maxf(1.0 if _key(KEY_W) or _key(KEY_UP) else 0.0, Input.get_joy_axis(0, JOY_AXIS_TRIGGER_RIGHT))
 		if _key(KEY_SHIFT):
@@ -195,10 +222,13 @@ func _process(dt: float) -> void:
 	sound.update(sim, dt)
 	_camera(dt)
 	hud.camera_name = CAMERAS[cam_mode]
+	hud.enter(WorldField.NAMES[field.region_at(sim.world_x(), sim.world_z())])
 	hud.update(dt)
+	map.update()
 	if _time > 4.0:
 		_frames += 1
 		_worst = maxf(_worst, dt)
+		_coarse += int(not terrain.is_fine(sim.world_x(), sim.world_z()))
 	if _shot != "" and _time > maxf(float(OS.get_environment("DH_TIME")), 1.0):
 		var path := _shot
 		_shot = ""
@@ -206,8 +236,8 @@ func _process(dt: float) -> void:
 		get_viewport().get_texture().get_image().save_png(path)
 		if garage.visible:
 			garage.get_texture().get_image().save_png(path + ".garage.png")
-		print("SHOT %s  %.0f m, %.0f km/h, fps %.0f, worst frame %.0f ms, tiles %d (%.0f%% ready)" % [path, hud.distance, sim.vx * 3.6,
-				_frames / maxf(_time - 4.0, 0.01), _worst * 1000.0, terrain._tiles.size(), terrain.ready_ratio() * 100.0])
+		print("SHOT %s  %.0f m, %.0f km/h, fps %.0f, worst frame %.0f ms, tiles %d (%.0f%% ready), coarse ground under the wheels in %d frames of %d" % [path, hud.distance, sim.vx * 3.6,
+				_frames / maxf(_time - 4.0, 0.01), _worst * 1000.0, terrain._tiles.size(), terrain.ready_ratio() * 100.0, _coarse, _frames])
 		get_tree().quit()
 
 
@@ -287,7 +317,8 @@ func _keys(event: InputEvent) -> void:
 			KEY_B: sim.abs_on = not sim.abs_on
 			KEY_H: hud.telemetry = not hud.telemetry
 			KEY_V: sound.muted = not sound.muted
-			KEY_N: _spawn(randf_range(-20000, 20000), randf_range(-20000, 20000))
+			KEY_N: _next_region()
+			KEY_L: map.next_mode()
 			KEY_F1: hud.help = 0.0 if hud.help > 0.0 else 3600.0
 	elif event is InputEventJoypadButton and event.pressed:
 		match event.button_index:

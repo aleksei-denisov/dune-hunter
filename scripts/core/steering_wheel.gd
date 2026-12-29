@@ -35,7 +35,7 @@ func update(car: BuggySim, hands: float, keys: bool, dt: float) -> float:
 	var angle := car.steer
 	aligning = 0.0
 	for i in 2:
-		var peak := p.tire_alpha_peak_front
+		var peak := p.tire_alpha_peak_front * car.peak[i]
 		var tyre := TYRE_TRAIL * maxf(0.0, 1.0 - absf(car.alpha[i]) / (2.5 * peak))
 		aligning -= car.fy_w[i] * (p.caster_trail + tyre)
 	aligning = clampf(aligning, -900.0, 900.0)

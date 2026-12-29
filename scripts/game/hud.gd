@@ -10,6 +10,8 @@ var help := 12.0              # s the key list stays on screen
 var distance := 0.0
 var best_air := 0.0
 var camera_name := ""
+var region := ""
+var _region_show := 0.0
 var _font := ThemeDB.fallback_font
 var _air := 0.0
 var _air_show := 0.0
@@ -21,7 +23,14 @@ func _init(car: BuggySim) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
+func enter(name_: String) -> void:
+	if name_ != region:
+		region = name_
+		_region_show = 4.0
+
+
 func update(dt: float) -> void:
+	_region_show = maxf(_region_show - dt, 0.0)
 	help = maxf(help - dt, 0.0)
 	if sim.air_time > 0.25:
 		_air = sim.air_time
@@ -53,6 +62,8 @@ func _draw() -> void:
 	_steering(Vector2(w * 0.5, h - 30))
 	var flags := "%s   TC %s   ABS %s   %s" % [sim.p.drivetrain, "вкл" if sim.tc else "выкл", "вкл" if sim.abs_on else "выкл", "РУЧНАЯ" if sim.manual_gears else "АВТОМАТ"]
 	_text(Vector2(w - 330, h - 14), flags, 14, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 302)
+	if _region_show > 0.0:
+		_text(Vector2(0, 160), region, 30, Color(1, 1, 1, minf(_region_show, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
 	if _air_show > 0.0:
 		_text(Vector2(0, 110), "ПРЫЖОК %.1f с" % _air, 34, Color(1, 0.9, 0.5, minf(_air_show, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
 	if sim.basis.y.y < 0.3 and sim.speed() < 2.0:
@@ -99,7 +110,7 @@ func _wheels(at: Vector2) -> void:
 	draw_rect(Rect2(at, Vector2(236, 216)), Color(0, 0, 0, 0.38))
 	for i in 4:
 		var c := at + Vector2(66 if i % 2 == 0 else 170, 58 if i < 2 else 154)
-		var use := Vector2(sim.kappa[i] / sim.p.tire_kappa_peak, sim.alpha[i] / sim.p.tire_alpha_peak_front).length()
+		var use := Vector2(sim.kappa[i] / sim.p.tire_kappa_peak, sim.alpha[i] / sim.p.tire_alpha_peak_front).length() / sim.peak[i]
 		var col := Color("4bd06a").lerp(Color("ffcf3a"), smoothstep(0.5, 1.0, use)).lerp(Color("ff3b28"), smoothstep(1.0, 2.6, use))
 		if not sim.grounded(i):
 			col = Color(0.6, 0.75, 1.0, 0.7)
@@ -113,12 +124,13 @@ func _wheels(at: Vector2) -> void:
 		draw_rect(Rect2(bar.position.x, bar.end.y - 64 * comp, 8, 64 * comp), Color("ff3b28") if comp > 0.9 else Color("6ab8ff"))
 	var soft := (sim.soft[0] + sim.soft[1] + sim.soft[2] + sim.soft[3]) * 0.25
 	var dug := maxf(sim.dig[2], sim.dig[3]) * 100.0
-	_text(at + Vector2(10, 208), "песок %d%%  зарылся %d см  %.1f g" % [roundi(soft * 100), roundi(dug), sim.accel.length() / 9.81], 13)
+	_text(at + Vector2(10, 18), "зарылся %d см   %.1f g" % [roundi(dug), sim.accel.length() / 9.81], 13)
+	_text(at + Vector2(10, 208), "%s, рыхлость %d%%" % [sim.surfaces[2].name, roundi(soft * 100)], 13)
 
 
 func _help(a: float) -> void:
 	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера",
-			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "N — другое место", "Геймпад: RT / LT, левый стик, A — ручник"]
+			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — карта: ближняя, дальняя, выкл", "N — следующая местность", "Геймпад: RT / LT, левый стик, A — ручник"]
 	draw_rect(Rect2(20, 48, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
 	for i in lines.size():
 		_text(Vector2(32, 70 + i * 22), lines[i], 15, Color(1, 1, 1, a))
