@@ -28,7 +28,8 @@ var _bob_v := 0.0
 var _pull := 0.0              # m, it falls back under acceleration
 # self-check: DH_SHOT=file.png DH_TIME=8 DH_CAM=0 DH_AT=x,z drives by itself and saves a picture
 var _shot := OS.get_environment("DH_SHOT")
-# DH_REGION=0..5 starts in that country, DH_ROAD=axis,line,metre on that road, DH_MAP=0..2 sets the map
+# DH_REGION=0..5 starts in that country, DH_ROAD=kind,region on the nearest road there (1 dirt, 2 asphalt; region -1 = any; a third
+# number starts that many metres before the end of the road), DH_MAP=0..2 sets the map
 # DH_GARAGE=tab opens the setup window and saves it as file.png.garage.png
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
 var _time := 0.0
@@ -73,9 +74,7 @@ func _ready() -> void:
 		_spawn(at[0], at[1])
 	elif OS.get_environment("DH_ROAD") != "":
 		var r := OS.get_environment("DH_ROAD").split_floats(",")
-		_road = RoadDriver.new(field, int(r[0]), int(r[1]))
-		var p := _road.point(r[2])
-		_place(p.x, p.y, _road.heading(r[2]))
+		_start_on_road(int(r[0]), int(r[1]), r[2] if r.size() > 2 else 0.0)
 	elif OS.get_environment("DH_REGION") != "":
 		var kind := int(OS.get_environment("DH_REGION"))
 		var heart := field.find_region(kind, 0, 0)
@@ -116,16 +115,15 @@ func _light() -> void:
 	add_child(we)
 
 
-## The first asphalt road near the middle of the world.
-func _start_on_road() -> void:
-	for line in [0, 1, -1, 2, -2, 3, -3]:
-		for axis in 2:
-			if field.road_kind(axis, line) == WorldField.ASPHALT:
-				_road = RoadDriver.new(field, axis, line)
-				var at := _road.point(0.0)
-				_place(at.x, at.y, _road.heading(0.0))
-				return
-	_spawn(0, 0)
+## The nearest road to the middle of the world.
+func _start_on_road(kind := RoadNet.ASPHALT, region := -1, before_end := 0.0) -> void:
+	var found := field.find_road(0, 0, kind, region)
+	if found.is_empty():
+		_spawn(0, 0)
+		return
+	_road = RoadDriver.new(field, found[0], found[0].length - before_end if before_end > 0.0 else found[1])
+	var at := _road.point()
+	_place(at.x, at.y, _road.heading())
 
 
 func _next_region() -> void:

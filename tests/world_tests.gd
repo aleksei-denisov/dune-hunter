@@ -97,50 +97,81 @@ func _field() -> void:
 func _roads() -> void:
 	print("Roads")
 	var f := WorldField.new()
+	var all := f.net.around(0, 0, 9)
 	var kinds := [0, 0, 0]
-	for line in range(-200, 200):
-		for axis in 2:
-			kinds[f.road_kind(axis, line)] += 1
-	check(kinds[1] > 200 and kinds[2] > 200, "of 800 lines %d are dirt, %d asphalt, %d empty" % [kinds[1], kinds[2], kinds[0]])
+	var ways := {}
+	var metres := 0.0
+	var tight := INF
+	var headings := [0, 0, 0, 0, 0, 0]
+	for e: RoadNet.Edge in all:
+		kinds[e.kind] += 1
+		metres += e.length
+		for w in e.ways:
+			ways[w] = ways.get(w, 0) + 1
+		for i in e.pts.size() - 1:
+			tight = minf(tight, e.step / maxf(absf(e.dirs[i].angle_to(e.dirs[i + 1])), 1e-6))
+			headings[int(fposmod(e.dirs[i].angle(), PI) / PI * 5.999)] += 1
+	var steps := 0
+	for n in headings:
+		steps += n
+	var area := pow(19 * RoadNet.CELL / 1000.0, 2.0)
+	check(kinds[1] > 60 and kinds[2] > 60, "%d dirt, %d asphalt, %.1f km of road per km2" % [kinds[1], kinds[2], metres / 1000.0 / area])
+	check(headings.min() > steps / 6 * 0.6 and headings.max() < steps / 6 * 1.5, "no grid: they run in all directions alike %s" % [headings])
+	check(ways.get(3, 0) > 30 and ways.get(1, 0) > 3, "roads at their ends meet by %s" % [ways])
+	check(tight > 30.0, "the tightest bend has a radius of %.0f m" % tight)
+	# another copy, asked from the far end, gives the same roads
+	var g := WorldField.new()
+	var same := true
+	for i in range(all.size() - 1, -1, -7):
+		var e := g.net.edge(all[i].to, all[i].from)
+		same = same and e.pts == all[i].pts and e.kind == all[i].kind
+	check(same, "the net does not depend on the order of asking")
 	var steep := 0.0
 	var off := 0.0
 	var tilt := 0.0
+	var wrong := 0
 	var grades := []
-	for line in [-2, -1, 0, 1, 2]:
-		for axis in 2:
-			if f.road_kind(axis, line) == WorldField.NO_ROAD:
-				continue
-			var d := RoadDriver.new(f, axis, line)
-			for k in 260:
-				var t := -5000.0 + k * 38.7
-				var g := absf(f.road_height(axis, line, t + 2.0) - f.road_height(axis, line, t - 2.0)) / 4.0
-				grades.append(g)
-				steep = maxf(steep, g)
-				var at := d.point(t)
-				var r := f.roads(at.x, at.y)
-				if minf(absf(r.x), absf(r.y)) == absf(r[axis]) and absf(r[1 - axis]) > 90.0:
-					off = maxf(off, absf(f.bare_height(at.x, at.y) - f.road_height(axis, line, t)))
-					var h := d.heading(t)
-					var side := Vector2(cos(h), sin(h)) * 3.0
-					tilt = maxf(tilt, absf(f.bare_height(at.x + side.x, at.y + side.y) - f.bare_height(at.x - side.x, at.y - side.y)) / 6.0)
+	for e: RoadNet.Edge in all.slice(0, 90):
+		var t := 40.0
+		while t < e.length - 40.0:
+			var grade := absf(f.road_height(e, t + 2.0) - f.road_height(e, t - 2.0)) / 4.0
+			grades.append(grade)
+			steep = maxf(steep, grade)
+			var at := e.point(t)
+			var r := f.roads(at.x, at.y)
+			var k := r.edges.find(e)
+			if k < 0 or r.dist[k] > 0.3 or absf(r.along[k] - t) > 0.6:
+				wrong += 1
+			elif r.edges.size() == 1:
+				off = maxf(off, absf(f.bare_height(at.x, at.y) - f.road_height(e, t)))
+				var side := (e.point(t + 1.0) - e.point(t - 1.0)).normalized().orthogonal() * 3.0
+				tilt = maxf(tilt, absf(f.bare_height(at.x + side.x, at.y + side.y) - f.bare_height(at.x - side.x, at.y - side.y)) / 6.0)
+			t += 47.0
 	grades.sort()
-	check(grades[grades.size() / 2] < 0.06 and steep < 0.36, "slope along the road: usually %.0f%%, at most %.0f%%" % [grades[grades.size() / 2] * 100, steep * 100])
-	check(off < 0.01, "the ground follows the road (%.3f m)" % off)
-	check(tilt < 0.15, "and lies level across it (%.1f%% at most)" % (tilt * 100))
+	check(wrong == 0, "every point of a road is found on it")
+	check(grades[grades.size() / 2] < 0.06 and steep < 0.42, "slope along the road: usually %.0f%%, at most %.0f%%" % [grades[grades.size() / 2] * 100, steep * 100])
+	check(off < 0.02, "the ground follows the road (%.3f m)" % off)
+	check(tilt < 0.05, "and lies level across it (%.1f%% at most)" % (tilt * 100))
+	# junctions
 	var worst := 0.0
 	var met := 0
-	for a in range(-3, 4):
-		for b in range(-3, 4):
-			if f.road_kind(0, a) == 0 or f.road_kind(1, b) == 0:
-				continue
-			var x := b * WorldField.ROAD
-			var z := 0.0
-			for k in 60:
-				z = f.road_center(0, a, x)
-				x = lerpf(x, f.road_center(1, b, z), 0.8)
+	for e: RoadNet.Edge in all.slice(0, 60):
+		for k in f.net.links(e.from):
+			var o := f.net.edge(e.from, k)
 			met += 1
-			worst = maxf(worst, absf(f.road_height(0, a, x) - f.road_height(1, b, z)))
-	check(met > 10 and worst < 0.25, "%d crossings: both roads at one height (%.2f m apart at most)" % [met, worst])
+			worst = maxf(worst, absf(f.road_height(e, 0.0) - f.road_height(o, 0.0 if o.from == e.from else o.length)))
+	check(met > 60 and worst < 0.02, "%d pairs of roads meet at one height (%.3f m apart at most)" % [met, worst])
+	# no steps when walking across bends, joints and junctions
+	var jump := 0.0
+	for e: RoadNet.Edge in all.slice(0, 40):
+		for t: float in [0.0, 8.0, e.length * 0.4]:
+			var c := e.point(t)
+			for k in 60:
+				var a := Vector2.from_angle(k * 0.7) * (k * 0.9)
+				var q := c + a
+				var u := Vector2.from_angle(k * 1.9) * 0.02
+				jump = maxf(jump, absf(f.bare_height(q.x + u.x, q.y + u.y) - f.bare_height(q.x, q.y)))
+	check(jump < 0.06, "no steps beside the roads (%.3f m over 2 cm)" % jump)
 
 
 func _launch_and_stop(kind: Surface) -> Array:
@@ -185,17 +216,13 @@ func _surfaces() -> void:
 	var f := WorldField.new()
 	var s := Surface.new()
 	for want in [WorldField.DIRT, WorldField.ASPHALT]:
-		for line in range(-6, 7):
-			if f.road_kind(0, line) != want:
-				continue
-			var good := 0
-			for k in 100:
-				var x := k * 61.0
-				var z := f.road_center(0, line, x)
-				f.surface(x, z, f.height(x, z), 1.0, s)
-				good += int(s.name == (WorldField.TARMAC.name if want == WorldField.ASPHALT else WorldField.DIRT_ROAD.name))
-			check(good > 60, "wheels on the %s feel it (%d%% of the way, the rest is under blown sand or crossings)" % ["asphalt" if want == 2 else "dirt road", good])
-			break
+		var e: RoadNet.Edge = f.find_road(0, 0, want)[0]
+		var good := 0
+		for k in 100:
+			var q := e.point((k + 0.5) / 100.0 * e.length)
+			f.surface(q.x, q.y, f.height(q.x, q.y), 1.0, s)
+			good += int(s.name == (WorldField.TARMAC.name if want == WorldField.ASPHALT else WorldField.DIRT_ROAD.name))
+		check(good > 60, "wheels on the %s feel it (%d%% of the way, the rest is under blown sand or at junctions)" % ["asphalt" if want == 2 else "dirt road", good])
 	var at := f.find_region(WorldField.LAKE, 0, 0)
 	f.surface(at.x, at.y, f.height(at.x, at.y), 1.0, s)
 	check(s.soft < 0.05 and s.crack > 0.0, "a dry lake is hard and cracked (%s)" % s.name)
@@ -205,32 +232,34 @@ func _surfaces() -> void:
 func _highway() -> void:
 	print("Driving along roads")
 	var f := WorldField.new()
-	var done := 0
-	for line in [0, 1, -1, 2, -2]:
-		for axis in 2:
-			var kind := f.road_kind(axis, line)
-			if kind == WorldField.NO_ROAD or done >= 4:
-				continue
-			done += 1
-			var road := RoadDriver.new(f, axis, line)
-			var s := new_car(f)
-			var at := road.point(0.0)
-			s.place(at.x, at.y, road.heading(0.0))
-			var away := 0.0
-			var top := 0.0
-			var way := 0.0
-			var flips := 0
-			for i in int(45.0 / DT):
-				var limit := minf(27.0, road.safe_speed(s, 4.0))
-				s.step(DT, 0.8 if s.vx < limit else 0.0, 0.6 if s.vx > limit + 3.0 else 0.0, road.steer(s) * 0.35)
-				if maxf(absf(s.pos.x), absf(s.pos.z)) > 512.0:
-					s.rebase(roundf(s.pos.x / 512.0) * 512.0, roundf(s.pos.z / 512.0) * 512.0)
-				var r := f.roads(s.world_x(), s.world_z())
-				away = maxf(away, absf(r[axis]))
-				top = maxf(top, s.vx)
-				way += s.speed() * DT
-				flips += int(s.basis.y.y < 0.3)
-			check(away < 6.0 and flips == 0 and way > 500.0, "%s %d/%d: %.0f m in 45 s, up to %.0f km/h, at most %.1f m from the middle" % ["asphalt" if kind == 2 else "dirt", axis, line, way, top * 3.6, away])
+	for want in [[2, -1], [1, -1], [2, WorldField.MOUNTAINS], [1, WorldField.CANYON]]:
+		var found := f.find_road(0, 0, want[0], want[1])
+		var road := RoadDriver.new(f, found[0], found[1])
+		var s := new_car(f)
+		var at := road.point()
+		s.place(at.x, at.y, road.heading())
+		var away := 0.0
+		var top := 0.0
+		var way := 0.0
+		var flips := 0
+		var over := 0
+		var on := road.edge
+		for i in int(45.0 / DT):
+			var limit := minf(26.0, road.safe_speed(s, 3.5))
+			if road.ended:
+				limit = 0.0
+			s.step(DT, 0.8 if s.vx < limit else 0.0, 0.7 if s.vx > limit + 2.0 else 0.0, road.steer(s) * 0.35)
+			if maxf(absf(s.pos.x), absf(s.pos.z)) > 512.0:
+				s.rebase(roundf(s.pos.x / 512.0) * 512.0, roundf(s.pos.z / 512.0) * 512.0)
+			if road.edge != on:
+				on = road.edge
+				over += 1
+			if not road.ended:
+				away = maxf(away, f.roads(s.world_x(), s.world_z()).near)
+			top = maxf(top, s.vx)
+			way += s.speed() * DT
+			flips += int(s.basis.y.y < 0.3)
+		check(away < 7.0 and flips == 0 and (way > 450.0 or road.ended), "%s, %s: %.0f m in 45 s over %d junctions, up to %.0f km/h, at most %.1f m from the middle" % ["asphalt" if want[0] == 2 else "dirt", "anywhere" if want[1] < 0 else WorldField.NAMES[want[1]], way, over, top * 3.6, away])
 
 
 ## Every region cross-country.

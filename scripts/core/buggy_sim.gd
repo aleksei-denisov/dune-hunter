@@ -463,8 +463,13 @@ func _probe_ground(dt: float) -> void:
 	_frame_near = pos.y - ground.height(cx, cz) < 2.6
 	if _frame_near:
 		_frame_n = ground.normal(cx, cz, 0.8)
+		# points far above the wheels cannot touch anything: on its wheels only the belly counts
+		var top := maxf(ground.height(cx, cz), maxf(maxf(_plane_p[0].y, _plane_p[1].y), maxf(_plane_p[2].y, _plane_p[3].y))) + 0.55
 		for j in _frame_points.size():
 			var c := basis * _frame_points[j]
+			if pos.y + c.y > top:
+				_frame_plane[j] = -INF
+				continue
 			_frame_plane[j] = ground.height(cx + c.x, cz + c.z)
 
 

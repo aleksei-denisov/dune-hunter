@@ -134,7 +134,11 @@ func _collect() -> void:
 
 func _attach(k: Vector3i, out: Array) -> void:
 	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out[0], [], {}, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
+	var four := Mesh.ARRAY_CUSTOM_RGBA_FLOAT
+	var format := 0
+	if out[0][Mesh.ARRAY_CUSTOM0] != null:
+		format = (four << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) | (four << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT) | (four << Mesh.ARRAY_FORMAT_CUSTOM2_SHIFT)
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out[0], [], {}, format)
 	mesh.surface_set_material(0, _material)
 	var node := MeshInstance3D.new()
 	node.mesh = mesh
@@ -191,7 +195,7 @@ func _build(k: Vector3i, out: Array) -> void:
 	var h := PackedFloat32Array()
 	h.resize(side * side)
 	var shares := []
-	var lines := PackedVector4Array()
+	var lines: Array[RoadNet.Hit] = []
 	shares.resize(side * side)
 	lines.resize(side * side)
 	for j in side:
@@ -202,15 +206,29 @@ func _build(k: Vector3i, out: Array) -> void:
 			shares[c] = field.regions(x, z)
 			lines[c] = field.roads(x, z)
 			h[c] = field._with_roads(x, z, field._land(x, z, shares[c], lines[c]), lines[c])
+	# up to four roads can be drawn on one tile: the closest ones, asphalt first
+	var worth := {}
+	for r in lines:
+		for q in r.edges.size():
+			var e := r.edges[q]
+			worth[e] = minf(worth.get(e, INF), r.dist[q] - (30.0 if e.kind == RoadNet.ASPHALT else 0.0))
+	var drawn := worth.keys().filter(func(e): return worth[e] < 1.5 * step + 10.0)
+	drawn.sort_custom(func(a, b): return worth[a] < worth[b])
+	drawn = drawn.slice(0, 4)
+	# asphalt lies on top where they meet
+	drawn.sort_custom(func(a, b): return a.kind < b.kind)
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
 	var uv := PackedVector2Array()
 	var uv2 := PackedVector2Array()
-	var road := PackedFloat32Array()
+	var lat := PackedFloat32Array()        # metres from the middle of every road
+	var along := PackedFloat32Array()      # metres to its nearer end, negative past it
+	var kinds := PackedFloat32Array()      # 0 none, 1 dirt, 2 asphalt, 3 asphalt that runs on through its end
 	for a in [verts, normals, colors, uv, uv2]:
 		a.resize(side * side)
-	road.resize(side * side * 4)
+	for a in [lat, along, kinds]:
+		a.resize(side * side * 4)
 	var s := Surface.new()
 	for j in side:
 		for i in side:
@@ -228,8 +246,24 @@ func _build(k: Vector3i, out: Array) -> void:
 			colors[n] = s.color
 			uv[n] = Vector2(s.ripple, s.crack)
 			uv2[n] = Vector2(s.cover, 0)
+			if drawn.is_empty():
+				continue
+			var r := lines[c]
 			for q in 4:
-				road[n * 4 + q] = lines[c][q]
+				var v := n * 4 + q
+				lat[v] = 1000.0
+				along[v] = -100000.0
+				if q >= drawn.size():
+					continue
+				var e: RoadNet.Edge = drawn[q]
+				kinds[v] = e.kind
+				var at := r.edges.find(e)
+				if at >= 0:
+					var t := r.along[at]
+					lat[v] = r.lat[at]
+					along[v] = minf(t, e.length - t)
+					if e.kind == RoadNet.ASPHALT and e.ways[0 if t < e.length * 0.5 else 1] == 2:
+						kinds[v] = 3.0
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -237,7 +271,10 @@ func _build(k: Vector3i, out: Array) -> void:
 	arrays[Mesh.ARRAY_COLOR] = colors
 	arrays[Mesh.ARRAY_TEX_UV] = uv
 	arrays[Mesh.ARRAY_TEX_UV2] = uv2
-	arrays[Mesh.ARRAY_CUSTOM0] = road
+	if not drawn.is_empty():
+		arrays[Mesh.ARRAY_CUSTOM0] = lat
+		arrays[Mesh.ARRAY_CUSTOM1] = along
+		arrays[Mesh.ARRAY_CUSTOM2] = kinds
 	arrays[Mesh.ARRAY_INDEX] = _indices
 	out.append(arrays)
 	out.append(_scatter(k, x0, z0, size) if k.x < 3 else [])
@@ -265,7 +302,7 @@ func _scatter(k: Vector3i, x0: float, z0: float, size: float) -> Array:
 				if at[WorldField.DUNES] > 0.3:
 					chance += at[WorldField.DUNES] * (1.0 if field.dunes.softness(x0 + x, z0 + z) < 0.34 else 0.0)
 				var r := field.roads(x0 + x, z0 + z)
-				if luck > chance or minf(absf(r.x), absf(r.y)) < 6.0:
+				if luck > chance or r.near < 6.0:
 					continue
 				var y := field.bare_height(x0 + x, z0 + z)
 				if at[WorldField.MOUNTAINS] > 0.5 and y > 80.0:

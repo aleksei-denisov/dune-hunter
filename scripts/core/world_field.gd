@@ -7,8 +7,8 @@ extends Ground
 ##   regions   two slow noises place six kinds of country, blended at their borders
 ##   relief    every region has a height function of its own
 ##   details   dry river beds, craters, boulders
-##   roads     lines along both axes that wander sideways; asphalt or dirt. Their
-##             height is the land's, smoothed along the road, and the land is cut
+##   roads     a random net (RoadNet), asphalt or dirt. Their height is the land's,
+##             smoothed along the road, and the land is cut
 ##             or filled to meet them. Mountains open into valleys around roads.
 ##
 ## Worker threads call this too. The only state is the cache of road profiles,
@@ -20,14 +20,13 @@ const MAP_COLORS := [Color("a08a6a"), Color("e2b56c"), Color("e9e2cf"), Color("b
 
 const REGION := 4800.0        # m, size of the regions
 const SHARP := 55.0           # border sharpness
-const ROAD := 1400.0          # m between road lines
-const WANDER := 330.0         # m a road strays from its line
-const NEAR := 300.0           # m, farther than this from a road nothing depends on it
-const CHUNK := 512.0          # m of road profile per cache entry
+const NEAR := RoadNet.NEAR
 const STEP := 8.0
 const BLUR := 15              # samples on each side
 const BOULDER := 11.0         # m, one boulder at most per cell
-enum {NO_ROAD, DIRT, ASPHALT}
+const NO_ROAD := RoadNet.NO_ROAD
+const DIRT := RoadNet.DIRT
+const ASPHALT := RoadNet.ASPHALT
 const HALF_WIDTH := [0.0, 3.0, 4.2]
 
 # Where the regions lie in the plane of the two noises: rocky desert in the middle, the others around it
@@ -44,9 +43,7 @@ var _rough: FastNoiseLite
 var _ridge: FastNoiseLite
 var _mesa: FastNoiseLite
 var _river: FastNoiseLite
-var _wander: FastNoiseLite
-var _bend: FastNoiseLite
-var _profiles := {}
+var net: RoadNet
 var _lock := Mutex.new()
 
 # name, grip, soft, peak, roll, dust, colour
@@ -92,8 +89,7 @@ func _init(world_seed := 7) -> void:
 	_ridge.fractal_gain = 0.42
 	_mesa = DuneField._noise(world_seed + 27, 640.0)
 	_river = DuneField._noise(world_seed + 28, 1500.0)
-	_wander = DuneField._noise(world_seed + 29, 2300.0)
-	_bend = DuneField._noise(world_seed + 30, 620.0)
+	net = RoadNet.new(world_seed)
 
 
 # --- regions ------------------------------------------------------------------
@@ -163,112 +159,101 @@ func level_spot(x: float, z: float) -> Vector2:
 
 # --- roads --------------------------------------------------------------------
 
-## axis 0: road along x near z = line * ROAD. axis 1: along z near x = line * ROAD.
-func road_kind(axis: int, line: int) -> int:
-	var h := absi(hash(Vector3i(axis, line, _seed))) % 100
-	return ASPHALT if h < 42 else (DIRT if h < 84 else NO_ROAD)
+func roads(x: float, z: float) -> RoadNet.Hit:
+	return net.near(x, z)
 
 
-func road_center(axis: int, line: int, t: float) -> float:
-	# small numbers: noise works in single precision, a big offset would make the road jagged
-	var lane := float(absi(hash(Vector3i(line, axis, _seed + 5))) % 4096) * 3.0
-	return line * ROAD + WANDER * _wander.get_noise_2d(t, lane) + 55.0 * _bend.get_noise_2d(t, lane)
-
-
-## Signed distance to the nearest road of each axis and its kind: (d0, d1, kind0, kind1).
-func roads(x: float, z: float) -> Vector4:
-	var out := Vector4(NEAR, NEAR, 0, 0)
-	for axis in 2:
-		var t := x if axis == 0 else z
-		var s := z if axis == 0 else x
-		var line := roundi(s / ROAD)
-		var kind := road_kind(axis, line)
-		if kind == NO_ROAD:
-			continue
-		out[axis + 2] = kind
-		var off := s - road_center(axis, line, t)
-		if absf(off) < NEAR * 1.6:
-			var lean := (road_center(axis, line, t + 2.0) - road_center(axis, line, t - 2.0)) * 0.25
-			out[axis] = clampf(off / sqrt(1.0 + lean * lean), -NEAR, NEAR)
-		else:
-			out[axis] = signf(off) * NEAR
-	return out
-
-
-## Height of the road surface along a road.
-func road_height(axis: int, line: int, t: float) -> float:
-	var n := floori(t / CHUNK)
-	var key := Vector3i(axis, line, n)
+## Height of the road surface, `t` metres from the start of the road.
+func road_height(e: RoadNet.Edge, t: float) -> float:
 	_lock.lock()
-	var have = _profiles.get(key)
+	var have := e.heights
 	_lock.unlock()
-	if have == null:
-		have = _profile(axis, line, n)
+	if have.is_empty():
+		have = _profile(e)
 		_lock.lock()
-		if _profiles.size() > 3000:
-			_profiles.clear()
-		_profiles[key] = have
+		e.heights = have
 		_lock.unlock()
 	# cubic B-spline: smooth in slope too
-	var u := (t - n * CHUNK) / STEP
-	var i := mini(int(u), int(CHUNK / STEP) - 1)
+	var last := e.pts.size() - 1
+	var u := clampf(t / e.step, 0.0, last - 0.0001)
+	var i := int(u)
 	var f := u - i
 	var g := 1.0 - f
 	return (g * g * g * have[i] + (3.0 * f * f * f - 6.0 * f * f + 4.0) * have[i + 1]
 			+ (3.0 * g * g * g - 6.0 * g * g + 4.0) * have[i + 2] + f * f * f * have[i + 3]) / 6.0
 
 
-func _land_on_road(axis: int, line: int, t: float) -> float:
-	var s := road_center(axis, line, t)
-	return natural(t, s) if axis == 0 else natural(s, t)
-
-
 static func _blur_weight(j: int) -> float:
 	return exp(-0.5 * pow(j * STEP / 48.0, 2.0))
 
 
-func _smooth_land(axis: int, line: int, t: float) -> float:
-	var h := 0.0
-	var sum := 0.0
-	for j in range(-BLUR, BLUR + 1):
-		var w := _blur_weight(j)
-		h += w * _land_on_road(axis, line, t + j * STEP)
-		sum += w
-	return h / sum
-
-
-func _profile(axis: int, line: int, n: int) -> PackedFloat64Array:
-	var count := int(CHUNK / STEP) + 3
-	var t0 := n * CHUNK - STEP
+## The land along the road, smoothed; at its ends all roads of a junction meet at one height.
+## Values are 1 step apart and start 1 step before the road.
+func _profile(e: RoadNet.Edge) -> PackedFloat64Array:
+	var count := e.pts.size() + 2
 	var land := PackedFloat64Array()
 	for i in count + 2 * BLUR:
-		land.append(_land_on_road(axis, line, t0 + (i - BLUR) * STEP))
+		var at := e.point((i - BLUR - 1) * e.step)
+		land.append(natural(at.x, at.y))
+	var weights := PackedFloat64Array()
+	var sum := 0.0
+	for j in range(-BLUR, BLUR + 1):
+		weights.append(_blur_weight(j))
+		sum += weights[-1]
 	var out := PackedFloat64Array()
 	for i in count:
 		var h := 0.0
-		var sum := 0.0
-		for j in range(-BLUR, BLUR + 1):
-			var w := _blur_weight(j)
-			h += w * land[i + BLUR + j]
-			sum += w
+		for j in weights.size():
+			h += weights[j] * land[i + j]
 		out.append(h / sum)
-	# crossings: both roads come to the same height there
-	var other := 1 - axis
-	for c in range(roundi(t0 / ROAD) - 1, roundi((t0 + CHUNK) / ROAD) + 2):
-		if road_kind(other, c) == NO_ROAD:
-			continue
-		var t := c * ROAD
-		var s := 0.0
-		for k in 40:
-			s = road_center(axis, line, t)
-			t = lerpf(t, road_center(other, c, s), 0.8)
-		if t < t0 - 180.0 or t > t0 + CHUNK + 180.0:
-			continue
-		var own := _smooth_land(axis, line, t)
-		var lift := (_smooth_land(other, c, s) - own) * 0.5
+	for end in 2:
+		var lift: float = _junction(e.point(0.0 if end == 0 else e.length)) - out[1 if end == 0 else count - 2]
 		for i in count:
-			out[i] += lift * (1.0 - smoothstep(14.0, 170.0, absf(t0 + i * STEP - t)))
+			var far: float = ((i - 1) if end == 0 else (count - 2 - i)) * e.step
+			if far < 200.0:
+				# level right at the junction, back to its own height further on
+				var own := out[1 if end == 0 else count - 2] if far < 0.0 else out[i]
+				out[i] = own + lift * (1.0 - smoothstep(14.0, 190.0, far))
+	for end in 2:
+		var top := _junction(e.point(0.0 if end == 0 else e.length))
+		for i in count:
+			var far: float = ((i - 1) if end == 0 else (count - 2 - i)) * e.step
+			if far < 60.0:
+				out[i] = lerpf(top, out[i], smoothstep(8.0, 60.0, far))
 	return out
+
+
+func _junction(at: Vector2) -> float:
+	var h := natural(at.x, at.y)
+	var sum := 1.0
+	for ring in [30.0, 65.0]:
+		for k in 8:
+			var q: Vector2 = at + Vector2.from_angle(k * TAU / 8.0) * ring
+			var w := exp(-0.5 * pow(ring / 48.0, 2.0))
+			h += w * natural(q.x, q.y)
+			sum += w
+	return h / sum
+
+
+## The nearest road to a point: [edge, metres along it]. kind 0 = any, region -1 = anywhere.
+func find_road(x: float, z: float, kind := 0, region := -1) -> Array:
+	for cells in [1, 3, 6]:
+		var best := INF
+		var out := []
+		for e in net.around(x, z, cells):
+			if kind != 0 and e.kind != kind:
+				continue
+			var t := 100.0
+			while t < e.length - 100.0:
+				var p := e.point(t)
+				var d := p.distance_to(Vector2(x, z))
+				if d < best and (region < 0 or regions(p.x, p.y)[region] > 0.9):
+					best = d
+					out = [e, t]
+				t += 60.0
+		if not out.is_empty():
+			return out
+	return []
 
 
 # --- relief -------------------------------------------------------------------
@@ -278,8 +263,8 @@ func natural(x: float, z: float) -> float:
 	return _land(x, z, regions(x, z), roads(x, z))
 
 
-func _land(x: float, z: float, w: PackedFloat64Array, r: Vector4) -> float:
-	var road := minf(absf(r.x), absf(r.y))
+func _land(x: float, z: float, w: PackedFloat64Array, r: RoadNet.Hit) -> float:
+	var road := r.near
 	var hills := _hills.get_noise_2d(x, z)
 	var mid := _mid.get_noise_2d(x, z)
 	var small := _small.get_noise_2d(x, z)
@@ -333,10 +318,10 @@ func _crater(x: float, z: float) -> float:
 
 
 ## Where boulders lie: more in river beds and rocky country, none on roads.
-func boulder_density(w: PackedFloat64Array, r: Vector4, bed: float) -> float:
+func boulder_density(w: PackedFloat64Array, r: RoadNet.Hit, bed: float) -> float:
 	var d := w[ROCKY] * 0.30 + w[CANYON] * 0.22 + w[MOUNTAINS] * 0.34 + w[STEPPE] * 0.05
 	d += bed * 0.25 * (1.0 - w[DUNES] - w[LAKE])
-	return d * smoothstep(8.0, 22.0, minf(absf(r.x), absf(r.y)))
+	return d * smoothstep(8.0, 22.0, r.near)
 
 
 ## The boulder of a cell: (x, z, radius, how rare it is).
@@ -355,10 +340,19 @@ func boulder_height(radius: float, rare: float, density: float) -> float:
 
 
 func height(x: float, z: float) -> float:
+	return _height(x, z, regions(x, z))
+
+
+## The regions change over kilometres: one look is enough for all five points.
+func normal(x: float, z: float, e := 0.3) -> Vector3:
 	var w := regions(x, z)
+	return Vector3(_height(x - e, z, w) - _height(x + e, z, w), 2.0 * e, _height(x, z - e, w) - _height(x, z + e, w)).normalized()
+
+
+func _height(x: float, z: float, w: PackedFloat64Array) -> float:
 	var r := roads(x, z)
 	var h := _with_roads(x, z, _land(x, z, w, r), r)
-	if w[DUNES] + w[LAKE] < 0.95 and minf(absf(r.x), absf(r.y)) > 8.0:
+	if w[DUNES] + w[LAKE] < 0.95 and r.near > 8.0:
 		var b := boulder(floori(x / BOULDER), floori(z / BOULDER))
 		var d := ((x - b.x) * (x - b.x) + (z - b.y) * (z - b.y)) / (b.z * b.z)
 		if d < 1.0:
@@ -378,19 +372,19 @@ func normal_bare(x: float, z: float, e := 0.8) -> Vector3:
 
 ## Cut and fill: the land meets the road over a distance that grows with the
 ## difference in height, so the banks stay drivable.
-func _with_roads(x: float, z: float, h: float, r: Vector4) -> float:
+func _with_roads(x: float, z: float, h: float, r: RoadNet.Hit) -> float:
+	if r.near > 82.0:
+		return h
 	var sum := 0.0
 	var mixed := 0.0
 	var keep := 1.0
-	for axis in 2:
-		var d := absf(r[axis])
-		if d > 82.0 or r[axis + 2] == 0.0:
+	for i in r.edges.size():
+		if r.dist[i] > 82.0:
 			continue
-		var t := x if axis == 0 else z
-		var line := roundi((z if axis == 0 else x) / ROAD)
-		var top := road_height(axis, line, t)
-		var edge: float = HALF_WIDTH[int(r[axis + 2])] + 1.8
-		var w := 1.0 - smoothstep(edge, edge + minf(6.0 + 2.6 * absf(h - top), 74.0), d)
+		var e := r.edges[i]
+		var top := road_height(e, r.along[i])
+		var edge: float = HALF_WIDTH[e.kind] + 1.8
+		var w := 1.0 - smoothstep(edge, edge + minf(6.0 + 2.6 * absf(h - top), 74.0), r.dist[i])
 		sum += w * w
 		mixed += w * w * top
 		keep *= 1.0 - w
@@ -426,7 +420,7 @@ func surface(x: float, z: float, h: float, up: float, out: Surface) -> void:
 
 
 ## with_roads = false leaves the road itself to the shader, which draws it sharper.
-func surface_of(x: float, z: float, h: float, up: float, w: PackedFloat64Array, r: Vector4, out: Surface, with_roads: bool) -> void:
+func surface_of(x: float, z: float, h: float, up: float, w: PackedFloat64Array, r: RoadNet.Hit, out: Surface, with_roads: bool) -> void:
 	var small := _small.get_noise_2d(x, z)
 	var steep := 1.0 - smoothstep(0.80, 0.90, up)
 	# start with the first region present, blend the others over it
@@ -476,14 +470,12 @@ func surface_of(x: float, z: float, h: float, up: float, w: PackedFloat64Array, 
 	_mix(out, PEBBLES, river(x, z) * (1.0 - w[DUNES]) * (1.0 - w[LAKE]) * 0.85)
 	# sand blows over the roads in the dunes
 	out.cover = w[DUNES] * smoothstep(0.12, 0.42, small)
-	if with_roads:
-		for axis in [0, 1]:
-			var kind := int(r[axis + 2])
-			if kind == DIRT:
-				_mix(out, DIRT_ROAD, (1.0 - smoothstep(3.0, 4.0, absf(r[axis]))) * (1.0 - out.cover))
-		for axis in [0, 1]:
-			if int(r[axis + 2]) == ASPHALT:
-				_mix(out, TARMAC, (1.0 - smoothstep(4.1, 4.5, absf(r[axis]))) * (1.0 - out.cover))
+	if with_roads and r.near < 4.6:
+		for kind in [DIRT, ASPHALT]:
+			for i in r.edges.size():
+				if r.edges[i].kind == kind:
+					var half: float = HALF_WIDTH[kind]
+					_mix(out, TARMAC if kind == ASPHALT else DIRT_ROAD, (1.0 - smoothstep(half - 0.1, half + 0.4, r.dist[i])) * (1.0 - out.cover))
 
 
 static var LOOSE := Color("c27840").srgb_to_linear()
@@ -517,8 +509,11 @@ func map_color(x: float, z: float, pixel: float) -> Color:
 		c += MAP_COLORS[i] * w[i]
 	c = c.lerp(Color("cfc4a8"), river(x, z) * 0.45 * (1.0 - w[DUNES]) * (1.0 - w[LAKE]))
 	var r := roads(x, z)
-	for axis in 2:
-		if r[axis + 2] > 0.0 and absf(r[axis]) < maxf(pixel * 0.6, 5.0):
-			c = Color("2c2c30") if int(r[axis + 2]) == ASPHALT else Color("6b4526")
+	var kind := NO_ROAD
+	for i in r.edges.size():
+		if r.dist[i] < maxf(pixel * 0.6, 5.0):
+			kind = maxi(kind, r.edges[i].kind)
+	if kind != NO_ROAD:
+		c = Color("2c2c30") if kind == ASPHALT else Color("6b4526")
 	c.a = 1.0
 	return c
