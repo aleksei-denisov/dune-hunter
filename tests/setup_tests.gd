@@ -51,8 +51,8 @@ class Split extends Ground:
 ## The left wheels hang over a trench.
 class Trench extends Ground:
 	var deep := 0.0
-	func height(x: float, _z: float) -> float:
-		return -deep if x < -0.55 else 0.0
+	func height(x: float, z: float) -> float:
+		return -deep if x < -0.55 and z > -0.4 else 0.0
 
 
 func _steer() -> void:
@@ -138,10 +138,10 @@ func _diffs() -> void:
 	check(got.locked.dist > got.open.dist, "locked pulls better than open")
 	var off := _pull(params({"rear_diff": "locked", "soft_grip_loss": 0.75}), split, false, 3.0, 1.0)
 	check(absf(off.dist - got.open.dist) < 0.3 and off.dw > 3.0, "switched off it works like an open one")
-	print("Rear left wheel in the air, on its belly over a trench")
+	print("Rear left wheel in the air over a trench, standing on the other three")
 	var air := {}
 	for kind in ["open", "torsen", "locked"]:
-		air[kind] = _pull(params({"rear_diff": kind}), Trench.new(), true, 1.5)
+		air[kind] = _pull(params({"rear_diff": kind, "front_weight": 0.6}), Trench.new(), true, 1.5)
 	check(air.locked.dw < 0.1 and air.torsen.dw > 5.0, "torsen lets a hanging wheel spin (%.0f rad/s), a locker does not" % air.torsen.dw)
 	print("All-wheel drive")
 	var firm := Ground.new()

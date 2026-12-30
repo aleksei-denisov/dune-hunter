@@ -34,6 +34,7 @@ class Edge extends RefCounted:
 	var ways := [0, 0]         # how many roads meet at its ends
 	var box := Rect2()
 	var heights := PackedFloat64Array()   # filled in by WorldField
+	var line := Curve2D.new()  # the same points, to find the closest one quickly
 
 	func point(t: float) -> Vector2:
 		var u := clampf(t / step, 0.0, pts.size() - 1.001)
@@ -208,6 +209,9 @@ func edge(p: Vector2i, q: Vector2i) -> Edge:
 		e.dirs.append((e.pts[mini(i + 1, count)] - e.pts[maxi(i - 1, 0)]).normalized())
 	e.dirs[0] = ta.normalized()
 	e.dirs[count] = tb.normalized()
+	for at in e.pts:
+		e.line.add_point(at)
+	e.line.get_baked_length()       # baked now, before other threads see it
 	_lock.lock()
 	if _edges.has(key):
 		e = _edges[key]
@@ -217,7 +221,7 @@ func edge(p: Vector2i, q: Vector2i) -> Edge:
 	return e
 
 
-## Roads that matter in a square of BLOCK metres: [edge, indices of coarse points].
+## Roads that matter in a square of BLOCK metres.
 func _block(k: Vector2i) -> Array:
 	var x0 := (k.x + 0.5) * BLOCK
 	var z0 := (k.y + 0.5) * BLOCK
@@ -242,18 +246,10 @@ func _block(k: Vector2i) -> Array:
 					continue
 				var close := INF
 				var count := e.pts.size()
-				var all := []
 				for i in range(0, count + COARSE - 1, COARSE):
-					var d := at.distance_to(e.pts[mini(i, count - 1)])
-					all.append(d)
-					close = minf(close, d)
-				if close > NEAR + half + COARSE * STEP * 0.6:
-					continue
-				var idx := PackedInt32Array()
-				for i in all.size():
-					if all[i] <= close + 2.0 * half + 1.0:
-						idx.append(mini(i * COARSE, count - 1))
-				out.append([e, idx])
+					close = minf(close, at.distance_to(e.pts[mini(i, count - 1)]))
+				if close <= NEAR + half + COARSE * STEP * 0.6:
+					out.append(e)
 	return out
 
 
@@ -272,40 +268,20 @@ func near(x: float, z: float) -> Hit:
 	if list.is_empty():
 		return NOTHING
 	var hit: Hit = null
-	for item in list:
-		var e: Edge = item[0]
+	for e: Edge in list:
 		var pts := e.pts
-		var q := Vector2(x - e.ox, z - e.oz)
-		var best := INF
-		var i := 0
-		for j in item[1]:
-			var d := q.distance_squared_to(pts[j])
-			if d < best:
-				best = d
-				i = j
-		if best > (NEAR + 40.0) * (NEAR + 40.0):
-			continue
-		# closer: along the road by as much as q lies ahead, a few times
 		var dirs := e.dirs
 		var step := e.step
 		var last := pts.size() - 1
-		var f := 0.0
-		var found := false
-		for attempt in 4:
-			f = (q - pts[i]).dot(dirs[i])
-			var to := clampi(i + roundi(f / step), 0, last)
-			if to == i:
-				found = true
-				break
-			i = to
-		if not found:      # q is near the middle of a bend: look at every point around
-			best = INF
-			for j in range(maxi(i - COARSE, 0), mini(i + COARSE, last) + 1):
-				var d := q.distance_squared_to(pts[j])
-				if d < best:
-					best = d
-					i = j
-			f = (q - pts[i]).dot(dirs[i])
+		var q := Vector2(x - e.ox, z - e.oz)
+		# the distance has to be the exact one: the mountains keep away from roads by it,
+		# and a guess that changes its mind tears a cliff into them
+		var offset := e.line.get_closest_offset(q)
+		var exact := q.distance_to(e.line.sample_baked(offset))
+		if exact >= NEAR:
+			continue
+		var i := clampi(roundi(offset / step), 0, last)
+		var f := (q - pts[i]).dot(dirs[i])
 		# between the two points whose cross lines enclose q: no jumps at the joints
 		var g := 0.0
 		if f < 0.0:
@@ -317,19 +293,15 @@ func near(x: float, z: float) -> Hit:
 			g = (q - pts[i + 1]).dot(dirs[i + 1])
 		var lat := 0.0
 		var along := 0.0
-		var dist := 0.0
 		if g >= 0.0:                     # past an end
 			var d := q - pts[i]
 			lat = dirs[i].cross(d)
 			along = i * step + f
-			dist = d.length()
 		else:
 			var u := clampf(f / (f - g), 0.0, 1.0)
 			lat = dirs[i].lerp(dirs[i + 1], u).normalized().cross(q - pts[i].lerp(pts[i + 1], u))
 			along = (i + u) * step
-			dist = absf(lat)
-		if dist >= NEAR:
-			continue
+		var dist := lerpf(absf(lat), exact, smoothstep(15.0, 40.0, exact)) if g < 0.0 else exact
 		if hit == null:
 			hit = Hit.new()
 		hit.near = minf(hit.near, dist)

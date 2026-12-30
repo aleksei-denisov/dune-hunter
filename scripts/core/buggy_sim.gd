@@ -31,6 +31,16 @@ const AIR_DENSITY := 1.2
 const SUBSTEPS := 4           # 480 Hz at 120 Hz ticks
 const V_MIN := 1.0            # m/s, regularises slip near standstill
 const DIG_MAX := 0.16         # m a spinning wheel can dig itself in
+# Loose ground and rock hold only so much, however good the tyre: grip above these
+# values counts by a small part. Sideways it ends earlier: lugs bite along the wheel,
+# across it the ground shears off, so the buggy slides before it trips over its wheels.
+const GRIP_FULL := 1.0
+const SIDE_FULL := 0.85
+const GRIP_REST := 0.25
+const LOAD_FULL := 3.0        # times its load at rest: more weight on a wheel brings no more grip
+const TYRE_MAX := 60000.0     # N, the hardest hit a wheel passes on, then the rim gives
+const NEVER_BELOW := 0.12     # m of the centre of gravity above the ground
+const FRAME_MAX := 160000.0   # N on one point of the frame
 const SINK_SOFT := 0.05       # m a wheel sinks in the softest sand by its load
 
 var p: BuggyParams
@@ -115,7 +125,7 @@ var _body_inertia := Vector3.ONE
 var _xpeak := 1.0
 var _frame_points := PackedVector3Array()
 var _frame_plane := PackedFloat64Array()
-var _frame_n := Vector3.UP
+var _frame_n := PackedVector3Array()
 var _frame_near := false
 var _fall_speed := 0.0
 
@@ -183,6 +193,8 @@ func rebuild() -> void:
 		var side := 1.0 if i % 2 == 1 else -1.0
 		_frame_points.append(Vector3(side * (half + 0.13), _mount[i].y - _rest[i] + 0.1, _mount[i].z))
 	_frame_plane.resize(_frame_points.size())
+	_frame_n.resize(_frame_points.size())
+	_frame_n.fill(Vector3.UP)
 
 
 # --- placing -----------------------------------------------------------------
@@ -206,7 +218,7 @@ func place(x: float, z: float, heading: float, drop := 0.0) -> void:
 		omega[i] = 0.0
 		hub_vel[i] = 0.0
 		dig[i] = 0.0
-	high = minf(high, ground.height(x, z) + 0.4)
+	high = minf(high, ground.height(x, z) + 1.0)
 	pos = Vector3(0, high, 0) + n * p.cg_height + Vector3(0, drop, 0)
 	vel = Vector3.ZERO
 	ang = Vector3.ZERO
@@ -302,6 +314,14 @@ func _curve(s: float) -> float:
 
 func _mu(i: int) -> float:
 	var over := fz[i] / _static_load[i] - 1.0
+	return _held(_grip(i, over), GRIP_FULL)
+
+
+static func _held(mu: float, full: float) -> float:
+	return minf(mu, full + GRIP_REST * maxf(mu - full, 0.0))
+
+
+func _grip(i: int, over: float) -> float:
 	return _mu0[i] * surfaces[i].grip * (1.0 - p.soft_grip_loss * soft[i]) * clampf(1.0 - p.load_sensitivity * over, 0.6, 1.15)
 
 
@@ -312,8 +332,10 @@ func _tyre(i: int, k: float, al: float) -> Vector2:
 	var s := sqrt(sx * sx + sy * sy)
 	if s < 1e-6 or fz[i] <= 0.0:
 		return Vector2.ZERO
-	var f := _mu(i) * fz[i] * _curve(s)
-	return Vector2(f * sx / s, -f * sy / s)
+	# the ground under a tyre pressed far beyond its load gives way instead of holding more
+	var f := minf(fz[i], LOAD_FULL * _static_load[i]) * _curve(s)
+	var mu := _grip(i, fz[i] / _static_load[i] - 1.0)
+	return Vector2(f * _held(mu, GRIP_FULL) * sx / s, -f * _held(mu, SIDE_FULL) * sy / s)
 
 
 func front_cornering_stiffness() -> float:
@@ -462,15 +484,29 @@ func _probe_ground(dt: float) -> void:
 	var cz := origin_z + pos.z
 	_frame_near = pos.y - ground.height(cx, cz) < 2.6
 	if _frame_near:
-		_frame_n = ground.normal(cx, cz, 0.8)
+		# the last resort, whatever hit it: the middle of the buggy never goes underground
+		var n := ground.normal(cx, cz, 0.8)
+		var gap := (pos.y - ground.height(cx, cz)) * n.y - NEVER_BELOW
+		if gap < 0.0:
+			pos -= n * gap
+		var too_fast := -vel.dot(n) - maxf(gap, 0.0) / dt
+		if too_fast > 0.0:
+			vel += n * too_fast
+			for i in 4:
+				hub_vel[i] += too_fast * n.dot(basis.y)
 		# points far above the wheels cannot touch anything: on its wheels only the belly counts
 		var top := maxf(ground.height(cx, cz), maxf(maxf(_plane_p[0].y, _plane_p[1].y), maxf(_plane_p[2].y, _plane_p[3].y))) + 0.55
+		var upright := basis.y.y > 0.8
 		for j in _frame_points.size():
 			var c := basis * _frame_points[j]
-			if pos.y + c.y > top:
-				_frame_plane[j] = -INF
+			_frame_plane[j] = -INF
+			if upright and pos.y + c.y > top:
 				continue
-			_frame_plane[j] = ground.height(cx + c.x, cz + c.z)
+			var high := ground.height(cx + c.x, cz + c.z)
+			# every point has its own slope: a wall in front pushes back, not up
+			if pos.y + c.y < high + 0.35:
+				_frame_plane[j] = high
+				_frame_n[j] = ground.normal(cx + c.x, cz + c.z, 0.15)
 
 
 func _substep(h: float) -> void:
@@ -532,7 +568,7 @@ func _substep(h: float) -> void:
 			load_n = p.tyre_stiffness * pen - p.tyre_damping * v.dot(n)
 			if pen > 0.14:   # the tyre is flat, the rim takes over
 				load_n += 3.0 * p.tyre_stiffness * (pen - 0.14)
-		fz[i] = maxf(load_n, 0.0)
+		fz[i] = clampf(load_n, 0.0, TYRE_MAX)
 		axle_w[i] = axle
 		fwd_w[i] = n.cross(axle).normalized()
 		side_w[i] = fwd_w[i].cross(n)
@@ -649,15 +685,18 @@ func _substep(h: float) -> void:
 	if _frame_near:
 		for j in _frame_points.size():
 			var r := basis * _frame_points[j]
-			var pen := (_frame_plane[j] - pos.y - r.y) * _frame_n.y
+			var fn := _frame_n[j]
+			var pen := (_frame_plane[j] - pos.y - r.y) * fn.y
 			if pen <= 0.0:
 				continue
 			var v := vel + ang_w.cross(r)
-			var vn := v.dot(_frame_n)
-			# sand gives way and does not spring back: far less push on the way out
-			var press := clampf((55000.0 if vn < 0.0 else 16000.0) * pen - 3500.0 * vn, 0.0, 30000.0)
-			var vt := v - _frame_n * vn
-			var f := _frame_n * press - vt * (0.6 * press / maxf(vt.length(), 0.6))
+			var vn := v.dot(fn)
+			# sand gives way and does not spring back: far less push on the way out,
+			# but the deeper, the harder, so nothing gets through it
+			var hard := 55000.0 * pen * (1.0 + 10.0 * pen) if vn < 0.0 else 16000.0 * pen
+			var press := clampf(hard - 3500.0 * (1.0 + 3.0 * pen) * vn, 0.0, FRAME_MAX)
+			var vt := v - fn * vn
+			var f := fn * press - vt * (0.6 * press / maxf(vt.length(), 0.6))
 			f_ext += f
 			torque += r.cross(f)
 			frame_contact += press / SUBSTEPS

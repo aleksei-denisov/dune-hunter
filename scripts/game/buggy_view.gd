@@ -5,6 +5,7 @@ extends Node3D
 ## the wheel and is thrown about in the belts, belts and pulleys turn with the engine,
 ## and dust of the colour of the ground settles on everything.
 
+const WHEEL_TILT := 0.50      # rad, the steering wheel lies back by this
 const PAINT := Color("c4301c")
 const TRIM := Color("e8e4da")
 const BLACK := Color("1b1b1d")
@@ -361,10 +362,10 @@ func _cockpit() -> void:
 	# steering wheel and column
 	var column := Parts.new()
 	column.use(BLACK, 0.4, 0.4)
-	column.rod(Vector3(-0.178, 0.40, -0.78), Vector3(-0.178, 0.546, -0.290), 0.017, 14)
+	column.rod(Vector3(-0.178, 0.40, -0.78), Vector3(-0.178, 0.533, -0.303), 0.017, 14)
 	column.node(root, _mat)
 	_wheel_node.position = Vector3(-0.178, 0.555, -0.265)
-	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - 0.32)      # y points at the driver
+	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - WHEEL_TILT)      # y points at the driver
 	root.add_child(_wheel_node)
 	var w := Parts.new()
 	w.use(BLACK, 0.85)
@@ -373,8 +374,8 @@ func _cockpit() -> void:
 	for i in 60:                  # seam on the inner side
 		var a := TAU * i / 60
 		w.box(Vector3(0.0015, 0.007, 0.0025), Vector3(cos(a), 0, sin(a)) * 0.1405, 0.0005, Basis(Vector3.UP, -a) * Basis(Vector3.RIGHT, 0.5))
-	# dished spokes with holes: two to the sides, one down
-	for a: float in [0.0, PI / 2, PI]:
+	# dished spokes with holes: one up, two slanting down under the hands
+	for a: float in [-PI / 2, 0.80, PI - 0.80]:
 		var turn := Basis(Vector3.UP, -a)
 		w.use(ALU, 0.35, 0.9)
 		w.box(Vector3(0.112, 0.005, 0.032), turn * Vector3(0.090, -0.012, 0), 0.002, turn * Basis(Vector3.BACK, 0.10))
@@ -717,7 +718,7 @@ func draw(f: float) -> void:
 	# the driver is thrown about in the belts, the whip bends much further
 	var l := _prev_loose.lerp(sim.loose, f)
 	_flag.rotation = Vector3(l.z * 4.5, 0, -l.x * 4.5)
-	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - 0.32) * Basis(Vector3.UP, -sim.steer * 2.6)
+	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - WHEEL_TILT) * Basis(Vector3.UP, -sim.steer * 2.6)
 	_lever.rotation = Vector3(0.10 if sim.gear % 2 == 0 else -0.10, 0, 0.05 * (1.5 - ceilf(sim.gear * 0.5)))
 	for c in _cutters:
 		c.rotation.x = 0.35 * sim.handbrake
