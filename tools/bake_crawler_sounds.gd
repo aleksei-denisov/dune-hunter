@@ -15,6 +15,7 @@ func _init() -> void:
 	_save("winch", _winch(), true)
 	_save("crack", _crack(), false)
 	_save("plunge", _plunge(), false)
+	_save("wood", _wood(), false)
 	quit()
 
 
@@ -140,6 +141,21 @@ func _crack() -> PackedFloat32Array:
 	for i in d.size():                       # and it falls into the branches
 		var t := float(i) / RATE
 		d[i] += rng.randf_range(-1, 1) * 0.12 * smoothstep(0.35, 0.9, t) * smoothstep(1.6, 1.0, t)
+	return d
+
+
+## A heavy thing set down on a wet trunk: a dull knock, and the bark gives way.
+func _wood() -> PackedFloat32Array:
+	var d := _empty(0.45)
+	var a := 0.0
+	for i in d.size():
+		var t := float(i) / RATE
+		a += (rng.randf_range(-1, 1) - a) * 0.22
+		d[i] = sin(TAU * 88.0 * t) * exp(-t * 17.0) + 0.55 * sin(TAU * 197.0 * t) * exp(-t * 34.0) + 0.25 * sin(TAU * 410.0 * t) * exp(-t * 60.0) + a * 0.7 * exp(-t * 40.0)
+	for n in 7:
+		var from := int(rng.randf_range(0.02, 0.22) * RATE)
+		for k in int(0.02 * RATE):
+			d[from + k] += rng.randf_range(-1, 1) * exp(-float(k) / RATE * 260.0) * rng.randf_range(0.05, 0.22)
 	return d
 
 

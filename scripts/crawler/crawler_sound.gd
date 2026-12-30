@@ -21,7 +21,7 @@ func _init() -> void:
 		names.append("flat4_%d_coast" % a)
 	for n in names:
 		_loops[n] = _player(n)
-	for n in ["impact", "shift", "crack", "plunge"]:
+	for n in ["impact", "shift", "crack", "plunge", "wood"]:
 		_shots[n] = _player(n)
 
 
@@ -92,6 +92,10 @@ func update(sim: CrawlerSim, dt: float) -> void:
 func tick(sim: CrawlerSim) -> void:
 	if sim.knock > 0.7:
 		shot("impact", 0.10 + 0.22 * minf(sim.knock, 3.0), 0.62, 0.25)
+	if sim.felt > 7.0:                          # the whole weight comes down
+		shot("impact", clampf(0.05 + 0.018 * sim.felt, 0.0, 0.5), clampf(0.62 - 0.006 * sim.felt, 0.40, 0.62), 0.3)
+	if sim.clap > 0.15:
+		shot("wood", clampf(0.10 + 0.22 * sim.clap, 0.0, 0.5), 0.80 + 0.35 * fposmod(sim.pos.z * 7.31, 1.0), 0.09)
 	if sim.crack > 0.0:
 		shot("crack", 0.35 + 3.5 * sim.crack, 1.5 - 4.0 * minf(sim.crack, 0.15), 0.1)
 	if sim.splash > 1.6:

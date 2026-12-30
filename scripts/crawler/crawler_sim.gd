@@ -3,8 +3,10 @@ extends RefCounted
 ## A light tracked carrier: 3.75 t empty, 115 hp, front sprockets, six road wheels a side on
 ## torsion bars, side clutches and brakes for steering, and it swims.
 ##
-##   * the body has 6 degrees of freedom; every road wheel has its own spring, the track hangs
-##     between the wheels and takes load there too
+##   * the body has 6 degrees of freedom; every road wheel has its own spring. The track is a
+##     band under tension around the wheels: what it presses on between two of them lifts both
+##   * a trunk meets the round wheels and the band between them, so every wheel climbs it in
+##     its turn, and the grousers bite into the wood
 ##   * every track is a row of 15 patches from the sprocket down the front slope, along the
 ##     ground and up again. Each patch sinks into its own soil: elastic at first, then the
 ##     soil flows (Bingham: only above the pressure it can bear, and slowly). So it sinks when
@@ -24,8 +26,8 @@ const G := 9.81
 const SUBSTEPS := 4
 
 # body
-const MASS := 4100.0                       # with crew, fuel and winch
-const INERTIA := Vector3(10200.0, 11600.0, 3000.0)
+const MASS := 4700.0                       # with crew, fuel, winch and most of a tonne on the bed
+const INERTIA := Vector3(11900.0, 13400.0, 3500.0)
 const HIGH := 0.86                         # m, centre of gravity above the ground
 const HALF_TRACK := 1.09                   # m, middle of a track from the middle
 const BELLY := 0.38                        # m above the ground
@@ -40,10 +42,16 @@ const SPROCKET := 0.25                     # m
 const TRACK_MASS := 340.0                  # kg a side with everything that turns
 
 const SPRING := 41000.0                    # N/m a wheel
-const DAMPER := 2900.0
-const SAG := 0.082                         # m at rest
-const TRAVEL := 0.20
+const DAMPER := 3700.0
+const SAG := 0.094                         # m at rest
+const TRAVEL := 0.22
 const STOP := 420000.0
+const TIGHT := 9500.0                      # N, tension of the band at rest
+const AXLE := Vector2(-2.15, 0.62)         # sprocket: z, height above the ground
+const DRUM := 0.29                         # m, sprocket with the track on it
+const WOOD_K := 330000.0                   # N/m, rubber and steel on a trunk
+const BITE := 0.92                         # grousers across the grain of a trunk
+const BITE_SIDE := 0.66
 
 # engine and gears
 const TORQUE := [[500, 150], [800, 215], [1200, 250], [1700, 276], [2200, 284], [2700, 275], [3200, 252], [3400, 150], [3550, 0], [4000, -80]]
@@ -52,10 +60,11 @@ const REVERSE := 7.77
 const FINAL := 6.03
 const EFF := 0.84
 const IDLE := 620.0
-const ENGINE_J := 0.9
+const ENGINE_J := 0.55
 const SHIFT := 0.55                        # s
 const SIDE_CLUTCH := 10500.0               # Nm at the sprocket
-const SIDE_BRAKE := 11500.0
+const SIDE_BRAKE := 9000.0
+const FOOT := 0.33                         # share of it that the pedal uses: both sides at once
 const WINCH_PULL := 30000.0                # N
 const WINCH_SPEED := 0.32                  # m/s
 const WINCH_LONG := 45.0
@@ -117,6 +126,18 @@ var _shift := 0.0
 var _hold := 0.0
 var _need := 0.0                # N, what it takes to go on
 var _logs: Array[LogPile.Trunk] = []
+# trunks where they cross a track, in the body frame
+var _cut_n := 0
+var _cut_log: Array[LogPile.Trunk] = []
+var _cut_side := PackedInt32Array()
+var _cut_z := PackedFloat64Array()
+var _cut_y := PackedFloat64Array()
+var _cut_r := PackedFloat64Array()
+var _cut_u := PackedFloat64Array()      # where along the trunk
+var _cut_load := PackedFloat64Array()   # N, all wheels and the band together
+var _cut_at := PackedVector2Array()     # z, y of the load, times the load
+var _cut_out := PackedVector2Array()    # its direction, times the load
+var _lift := PackedFloat64Array()       # N, what the band does to every wheel
 var _trees: Array = []
 var _hull := PackedVector3Array()
 var _hull_h := PackedFloat64Array()
@@ -139,6 +160,11 @@ var knock := 0.0                # m/s, blow against something hard
 var stir := [0.0, 0.0]          # 0 .. 1, how much mud each track throws
 var effort := 0.0               # 0 .. 1 load of the engine
 var crack := 0.0                # a tree has just been broken
+var felt := 0.0                 # m/s2, blow that goes through the hull in this tick
+var clap := 0.0                 # m/s, a wheel or shoe that has just come down on a trunk
+var _calm := 0.7                # s, just put down: that is no blow
+var on_wood := 0.0              # N, load that rests on trunks
+var tight := [TIGHT, TIGHT]     # N, tension of the bands
 
 
 func _init(on: BogMap, pile: LogPile = null, forest: Forest = null) -> void:
@@ -166,6 +192,7 @@ func _init(on: BogMap, pile: LogPile = null, forest: Forest = null) -> void:
 	_pressed_by.resize(PATCHES * 2 + 8)
 	for i in PATCHES * 2:
 		_soil.append(Soil.new())
+	_lift.resize(12)
 	_belly_h.resize(10)
 	_belly_n.resize(10)
 	for i in 10:
@@ -209,6 +236,7 @@ func place(x: float, z: float, heading_: float, drop := 0.05) -> void:
 	stalled = false
 	throttle = 0.0
 	lever = [0.0, 0.0]
+	_calm = 0.7
 	comp.fill(SAG)
 	_shear.fill(Vector2.ZERO)
 	_load.fill(0.0)
@@ -304,12 +332,13 @@ func _choose_gear(dt: float) -> void:
 ## Pedals 0 .. 1, levers 0 .. 1 (left, right).
 func step(dt: float, gas: float, stop: float, left: float, right: float) -> void:
 	throttle = move_toward(throttle, clampf(gas, 0.0, 1.0), dt * (3.0 if gas > throttle else 6.0))
-	brake = clampf(stop, 0.0, 1.0)
-	lever[0] = move_toward(lever[0], clampf(left, 0.0, 1.0), dt * 5.0)
-	lever[1] = move_toward(lever[1], clampf(right, 0.0, 1.0), dt * 5.0)
+	brake = move_toward(brake, clampf(stop, 0.0, 1.0), dt * (3.5 if stop > brake else 8.0))
+	lever[0] = move_toward(lever[0], clampf(left, 0.0, 1.0), dt * 3.2)
+	lever[1] = move_toward(lever[1], clampf(right, 0.0, 1.0), dt * 3.2)
 	splash = 0.0
 	knock = 0.0
 	crack = 0.0
+	clap = 0.0
 	_feel(dt)
 	_choose_gear(dt)
 	if _shift > 0.0:
@@ -318,11 +347,15 @@ func step(dt: float, gas: float, stop: float, left: float, right: float) -> void
 		_logs = logs.near(pos, 3.4)
 		logs.sort_out(_logs, dt / SUBSTEPS)
 	var h := dt / SUBSTEPS
+	var before := vel
+	on_wood = 0.0
 	for k in SUBSTEPS:
 		_substep(h)
 		if logs:
 			logs.step(h, _logs)
 	vx = vel.dot(-basis.z)
+	_calm = maxf(_calm - dt, 0.0)
+	felt = (vel - before).length() / dt if _calm <= 0.0 else 0.0
 	_stamp += 1
 	if _stamp % 2 == 0:
 		_knead(dt * 2.0)
@@ -340,20 +373,20 @@ func _read_soil(x: float, z: float, s: Soil, pressed: float) -> void:
 		bear *= 0.5                       # heaped up and loose
 	var k := lerpf(1.3e6, 0.20e6, minf(w * 1.3, 1.0))
 	var coh := lerpf(7000.0, 2900.0, w)
-	var tan_ := lerpf(0.62, 0.09, pow(w, 0.8))
+	var tan_ := lerpf(0.76, 0.10, pow(w, 0.85))
 	# near its floor the firm ground takes over, smeared with mud
 	var through := smoothstep(s.deep - 0.10, s.deep - 0.01, pressed)
 	s.bear = lerpf(bear, 700000.0, through * through)
 	s.k = lerpf(k, 1.8e6, through)
 	s.coh = lerpf(coh, 3800.0, through)
-	s.tan_ = lerpf(tan_, lerpf(0.60, 0.42, w), through)
+	s.tan_ = lerpf(tan_, lerpf(0.70, 0.46, w), through)
 	s.flow = lerpf(260000.0, 9000.0, pow(w, 0.45))
 	s.shear = lerpf(0.024, 0.055, w)
 	if s.rock > 0.01:
 		s.k = lerpf(s.k, 4.0e6, s.rock)
 		s.bear = lerpf(s.bear, 3.0e6, s.rock)
 		s.coh = lerpf(s.coh, 500.0, s.rock)
-		s.tan_ = lerpf(s.tan_, 0.74, s.rock)
+		s.tan_ = lerpf(s.tan_, 0.80, s.rock)
 		s.shear = lerpf(s.shear, 0.014, s.rock)
 
 
@@ -408,11 +441,32 @@ func _substep(h: float) -> void:
 	var fluid := 1.0                    # share of the hull out of the water
 	var low := map.water(pos.x, pos.z)
 
-	# --- wheels first, then the track between them ---
+	_cut_logs()
+	# --- the band between the wheels first, it lifts them; then the wheels ---
 	for side in 2:
 		var first := side * PATCHES
 		var vt: float = turn[side] * SPROCKET
 		slip[side] = 0.0
+		var firm := 4.0 * float(tight[side]) / 0.65
+		for w in 6:
+			_lift[side * 6 + w] = 0.0
+		_band_on_logs(side)
+		for g in 5:
+			var i := first + 4 + g * 2
+			var at := _spots[i]
+			at.y += (comp[side * 6 + g] + comp[side * 6 + g + 1]) * 0.5 - SAG
+			var r := basis * at
+			var pen := (_height[i] - pos.y - r.y) * _normal[i].y * maxf(up.dot(_normal[i]), 0.0)
+			if pen > 0.0:
+				var k := _soil[i].k * WIDE * PITCH
+				var hang := firm + 420000.0 * pen
+				var stiff := k * hang / (k + hang)
+				var v := vel + ang_w.cross(r)
+				_load[i] = clampf(stiff * pen - v.dot(_normal[i]) * minf(stiff * 0.045, 5200.0), 0.0, 90000.0)
+				_lift[side * 6 + g] += _load[i] * 0.5
+				_lift[side * 6 + g + 1] += _load[i] * 0.5
+			else:
+				_load[i] = 0.0
 		for w in 6:
 			var i := first + 3 + w * 2
 			var c := side * 6 + w
@@ -422,18 +476,37 @@ func _substep(h: float) -> void:
 			var cosine := maxf(_normal[i].dot(up), 0.2)
 			var pen := (_height[i] - pos.y - r.y) * _normal[i].y / cosine
 			var k := s.k * WIDE * PITCH
-			var kk := SPRING
-			var push := 0.0
-			var x := comp[c]
-			if pen > x:
-				x = (DAMPER / h * comp[c] + k * pen) / (DAMPER / h + kk + k)
-				if x > TRAVEL:
-					x = (DAMPER / h * comp[c] + k * pen + STOP * TRAVEL) / (DAMPER / h + kk + STOP + k)
-				push = maxf(k * (pen - x), 0.0)
-			else:
-				x = maxf(DAMPER / h * comp[c] / (DAMPER / h + kk), 0.0)
+			var was := comp[c]
+			var on := pen > was
+			var all := DAMPER / h + SPRING + (k if on else 0.0)
+			var sum := DAMPER / h * was + (k * pen if on else 0.0) + _lift[c]
+			# trunks under it: springs along the line from trunk to hub
+			var hub := Vector2(WHEEL_Z[w], WHEEL_R - HIGH - SAG + was)
+			var found := 0
+			for q in _cut_n:
+				if _cut_side[q] != side:
+					continue
+				var d := hub - Vector2(_cut_z[q], _cut_y[q])
+				var reach := WHEEL_R + _cut_r[q]
+				if absf(d.x) >= reach or d.length_squared() >= reach * reach:
+					continue
+				var far := maxf(d.length(), 0.05)
+				var n := d / far
+				all += WOOD_K * n.y * n.y
+				sum += WOOD_K * n.y * (reach - far + n.y * was)
+				found += 1
+			var x := sum / all
+			if x > TRAVEL:
+				x = (sum + STOP * TRAVEL) / (all + STOP)
+			x = maxf(x, 0.0)
 			comp[c] = x
-			_load[i] = push
+			_load[i] = maxf(k * (pen - x), 0.0) if on else 0.0
+			if found > 0:
+				hub.y += x - was
+				for q in _cut_n:
+					if _cut_side[q] == side:
+						_press_log(q, hub, WHEEL_R, WOOD_K)
+		_press_drum(side)
 		for n in PATCHES:
 			var i := first + n
 			var wheel := n >= 3 and n <= 13 and n % 2 == 1
@@ -446,12 +519,12 @@ func _substep(h: float) -> void:
 			var face := basis * _face[i]
 			var norm := (_normal[i] - face).normalized() if not wheel else (_normal[i] + up).normalized()
 			var v := vel + ang_w.cross(r)
-			if not wheel:
+			if n < 3 or n == PATCHES - 1:
 				var pen := (_height[i] - pos.y - r.y) * _normal[i].y * maxf(-face.dot(_normal[i]), 0.0)
 				if pen > 0.0:
 					var s := _soil[i]
 					var k := s.k * WIDE * PITCH
-					var hang := (26000.0 if n > 3 and n < 13 else 95000.0) + 420000.0 * pen
+					var hang := 95000.0 + 420000.0 * pen
 					var stiff := k * hang / (k + hang)
 					_load[i] = clampf(stiff * pen - v.dot(norm) * minf(stiff * 0.045, 5200.0), 0.0, 90000.0)
 				else:
@@ -569,7 +642,8 @@ func _substep(h: float) -> void:
 	wade = under
 	afloat = 0.0
 
-	_touch_logs(ang_w, ground)
+	_grip_logs(ang_w, ground, h)
+	_touch_logs(ang_w)
 	_touch_trees(ang_w)
 
 	# --- winch ---
@@ -588,6 +662,8 @@ func _substep(h: float) -> void:
 		else:
 			rope = maxf(far, 1.6) if reeling else rope
 
+	for side in 2:                     # driving pulls the band tight, braking lets it hang
+		tight[side] = lerpf(tight[side], clampf(TIGHT + 0.45 * ground[side], 4000.0, 26000.0), 0.03)
 	_drive(h, ground)
 
 	# --- air is nothing at this speed; integrate ---
@@ -642,7 +718,7 @@ func _drive(h: float, ground: Array) -> void:
 	var stop_max := [0.0, 0.0]
 	for side in 2:
 		side_max[side] = SIDE_CLUTCH * (1.0 - smoothstep(0.04, 0.28, lever[side])) * h
-		var foot := maxf(brake, smoothstep(0.42, 1.0, lever[side]))
+		var foot := maxf(brake * FOOT, smoothstep(0.42, 1.0, lever[side]))
 		if gas < 0.04 and absf(vx) < 0.9 and not tied():
 			foot = maxf(foot, 0.5)            # stands by itself on a slope
 		stop_max[side] = SIDE_BRAKE * foot * h
@@ -674,84 +750,222 @@ func _drive(h: float, ground: Array) -> void:
 	_need = lerpf(_need, absf(ground[0] + ground[1]), 0.01)
 
 
-## Lower outline of a track and of the hull, seen from the side: point and outward normal (z, y).
-const TRACK_LINE := [[-2.42, 0.62, -1.0, -0.10], [-2.22, 0.34, -0.78, -0.62], [-1.90, 0.13, -0.50, -0.86], [0.0, 0.0, 0.0, -1.0], [2.02, 0.16, 0.60, -0.80], [2.28, 0.45, 1.0, 0.0]]
-const HULL_LINE := [[-2.62, 0.90, -1.0, 0.0], [-2.42, 0.64, -0.83, -0.55], [0.0, 0.38, 0.0, -1.0], [2.5, 0.60, 1.0, 0.0]]
-
-
-func _touch_logs(ang_w: Vector3, ground: Array) -> void:
+## Where the trunks cross the two tracks now.
+func _cut_logs() -> void:
+	_cut_n = 0
+	if _logs.is_empty():
+		return
+	_cut_log.clear()
+	_cut_side.clear()
+	_cut_z.clear()
+	_cut_y.clear()
+	_cut_r.clear()
+	_cut_u.clear()
+	_cut_load.clear()
+	_cut_at.clear()
+	_cut_out.clear()
+	var low := -HIGH - SAG - 0.02
 	for t in _logs:
 		var a := (t.a - pos) * basis
 		var b := (t.b - pos) * basis
-		if minf(a.y, b.y) > 0.3:
+		if maxf(a.y, b.y) + t.r < low or minf(a.y, b.y) - t.r > 0.2 or minf(a.z, b.z) > 2.6 or maxf(a.z, b.z) < -3.0:
 			continue
 		var d := b - a
-		for part in 3:                     # left track, right track, between
-			var lo := -1.24 if part == 0 else (0.94 if part == 1 else -0.88)
-			var hi := -0.94 if part == 0 else (1.24 if part == 1 else 0.88)
+		for side in 2:
+			var mid := HALF_TRACK if side else -HALF_TRACK
 			var t0 := 0.0
 			var t1 := 1.0
 			if absf(d.x) > 0.01:
-				t0 = (lo - a.x) / d.x
-				t1 = (hi - a.x) / d.x
+				t0 = (mid - WIDE * 0.5 - a.x) / d.x
+				t1 = (mid + WIDE * 0.5 - a.x) / d.x
 				if t0 > t1:
 					var q := t0
 					t0 = t1
 					t1 = q
 				t0 = maxf(t0, 0.0)
 				t1 = minf(t1, 1.0)
-			elif a.x < lo or a.x > hi:
+			elif absf(a.x - mid) > WIDE * 0.5:
 				continue
 			if t0 >= t1:
 				continue
-			var best := -INF
-			var best_t := 0.0
-			var best_n := Vector3.DOWN
-			for m in ([0.5] if (t1 - t0) * t.long < 0.7 else [0.1, 0.5, 0.9]):
-				var u := lerpf(t0, t1, m)
-				var q := a + d * u
-				if absf(q.z) > 2.9:
+			# one lying nearly along the track touches in more than one place
+			var many := 1 + 2 * int(absf(d.z) * (t1 - t0) > 0.35)
+			for m in many:
+				var u := lerpf(t0, t1, (m + 0.5) / many)
+				var c := a + d * u
+				if c.y + t.r < low or c.z < -3.0 or c.z > 2.6:
 					continue
-				var out := -INF
-				var n := Vector3.DOWN
-				for e in (HULL_LINE if part == 2 else TRACK_LINE):
-					var dist: float = (q.z - e[0]) * e[2] + (q.y + HIGH - e[1]) * e[3]
-					if dist > out:
-						out = dist
-						n = Vector3(0, e[3], e[2])
-				var pen := t.r - out
-				if pen > best:
-					best = pen
-					best_t = u
-					best_n = n
-			if best <= 0.0 or best > 0.55:
+				_cut_log.append(t)
+				_cut_side.append(side)
+				_cut_z.append(c.z)
+				_cut_y.append(c.y)
+				_cut_r.append(t.r)
+				_cut_u.append(u)
+				_cut_load.append(0.0)
+				_cut_at.append(Vector2.ZERO)
+				_cut_out.append(Vector2.ZERO)
+				_cut_n += 1
+
+
+func _load_log(q: int, f: float, n: Vector2) -> void:
+	_cut_load[q] += f
+	_cut_out[q] += n * f
+	_cut_at[q] += (Vector2(_cut_z[q], _cut_y[q]) + n * _cut_r[q]) * f
+
+
+## A round thing on a trunk.
+func _press_log(q: int, hub: Vector2, round_: float, k: float) -> void:
+	var d := hub - Vector2(_cut_z[q], _cut_y[q])
+	var far := maxf(d.length(), 0.05)
+	var pen := round_ + _cut_r[q] - far
+	if pen > 0.0:
+		_load_log(q, minf(k * pen, 70000.0), d / far)
+
+
+func _press_drum(side: int) -> void:
+	for q in _cut_n:
+		if _cut_side[q] == side and _cut_z[q] < -1.5:
+			_press_log(q, AXLE - Vector2(0, HIGH), DRUM, WOOD_K)
+
+
+## The band from the sprocket to the first wheel and from wheel to wheel, bent by trunks.
+func _band_on_logs(side: int) -> void:
+	if _cut_n == 0:
+		return
+	var from := AXLE - Vector2(0, HIGH)
+	for w in 6:
+		var to := Vector2(WHEEL_Z[w], WHEEL_R - HIGH - SAG + comp[side * 6 + w])
+		var way := to - from
+		var long := way.length()
+		way /= long
+		var out := Vector2(way.y, -way.x)                 # down and away
+		for q in _cut_n:
+			if _cut_side[q] != side:
 				continue
-			var n := basis * best_n.normalized()          # from the crawler into the log
-			var hit := t.at(best_t) - n * (t.r - best)
-			var r := hit - pos
-			var v := vel + ang_w.cross(r)
-			var axis := t.axis()
-			var surface := t.speed_at(best_t) + (axis * t.spin).cross(-n * t.r)
-			var rel := v - surface
-			var close := rel.dot(n)
-			var stiff := (62000.0 + 520000.0 * best) if part < 2 else 260000.0
-			var press := clampf(stiff * best + close * (5200.0 if close > 0.0 else 2600.0), 0.0, 85000.0)
-			if close > 0.8:
+			var c := Vector2(_cut_z[q], _cut_y[q]) - from
+			var u := c.dot(way) / long
+			if u <= 0.02 or u >= 0.98:
+				continue
+			var bend := WHEEL_R + _cut_r[q] - c.dot(out)
+			if bend <= 0.0 or bend > 0.6:
+				continue
+			u = clampf(u, 0.12, 0.88)
+			var f := minf(float(tight[side]) * bend / (long * u * (1.0 - u)) + 60000.0 * maxf(bend - 0.04, 0.0), 40000.0)
+			_load_log(q, f, -out)
+			_lift[side * 6 + w] += f * u * -out.y
+			if w > 0:
+				_lift[side * 6 + w - 1] += f * (1.0 - u) * -out.y
+		from = to
+
+
+## What rests on a trunk goes into the hull and into the trunk; the grousers hold on to the
+## wood like to a rack: they give a little, and slide only above their limit.
+func _grip_logs(ang_w: Vector3, ground: Array, h: float) -> void:
+	for q in _cut_n:
+		var t := _cut_log[q]
+		var side := _cut_side[q]
+		var load_n := _cut_load[q]
+		if load_n < 1.0:
+			if t.bitten[side] != _stamp:
+				t.bite[side] = Vector2.ZERO
+			continue
+		on_wood += load_n / SUBSTEPS
+		var at := _cut_at[q] / load_n
+		var dir := _cut_out[q].normalized()
+		var r := basis * Vector3(HALF_TRACK if side else -HALF_TRACK, at.y, at.x)
+		var n := basis * Vector3(0, dir.y, dir.x)
+		var u := _cut_u[q]
+		var axis := t.axis()
+		var arm := n * t.r
+		var rel := vel + ang_w.cross(r) - t.speed_at(u) - (axis * t.spin).cross(arm)
+		var close := -rel.dot(n)
+		if t.bitten[side] < _stamp - 6:
+			clap = maxf(clap, close + 0.25 * absf(vx))
+			if close > 0.6:
 				knock = maxf(knock, close)
-			# the track pulls itself over, steel on wet bark
-			var way := basis * Vector3(1, 0, 0).cross(best_n).normalized()
-			if part == 0 or part == 1:
-				rel -= way * (turn[part] * SPROCKET)
-			rel -= n * rel.dot(n)
-			var mu := 0.62 if part < 2 else 0.35
-			var soft := minf(9000.0, 0.10 * t.mass * 480.0) if not t.fixed else 26000.0
-			var f := -rel * soft
-			f = f.limit_length(mu * press)
-			_apply(-n * press + f, r)
-			if part < 2:
-				ground[part] += f.dot(way)
-			t.push(best_t, n * press - f)
-			t.twist += (-n * t.r).cross(-f).dot(axis)
+		load_n = clampf(load_n + close * minf(3200.0, t.mass * 12.0), 0.0, 90000.0)
+		var way := basis * Vector3(1, 0, 0).cross(Vector3(0, -dir.y, -dir.x))
+		var across := basis.x
+		var vs := Vector2(rel.dot(way) - turn[side] * SPROCKET, rel.dot(across))
+		var j: Vector2 = t.bite[side]
+		j += (vs - j * absf(turn[side]) * SPROCKET / 0.6) * h
+		var stiff := 260000.0 if t.fixed else minf(260000.0, t.mass * 1100.0)
+		var damp := 2600.0 if t.fixed else minf(2600.0, t.mass * 11.0)
+		var f := -(j * stiff + vs * damp)
+		var over := Vector2(f.x / (BITE * load_n + 1.0), f.y / (BITE_SIDE * load_n + 1.0)).length()
+		if over > 1.0:
+			f /= over
+			j = -f / stiff
+		t.bite[side] = j
+		t.bitten[side] = _stamp
+		ground[side] += f.x
+		var force := way * f.x + across * f.y
+		_apply(n * load_n + force, r)
+		t.push(u, -n * load_n - force)
+		t.twist += arm.cross(-force).dot(axis)
+
+
+## Lower outline of the hull, seen from the side: point and outward normal (z, y).
+const HULL_LINE := [[-2.62, 0.90, -1.0, 0.0], [-2.42, 0.64, -0.83, -0.55], [0.0, 0.38, 0.0, -1.0], [2.5, 0.60, 1.0, 0.0]]
+
+
+## Trunks against the belly and the bow.
+func _touch_logs(ang_w: Vector3) -> void:
+	for t in _logs:
+		var a := (t.a - pos) * basis
+		var b := (t.b - pos) * basis
+		if minf(a.y, b.y) > 0.3 or maxf(a.y, b.y) + t.r < BELLY - HIGH:
+			continue
+		var d := b - a
+		var t0 := 0.0
+		var t1 := 1.0
+		if absf(d.x) > 0.01:
+			t0 = (-0.88 - a.x) / d.x
+			t1 = (0.88 - a.x) / d.x
+			if t0 > t1:
+				var q := t0
+				t0 = t1
+				t1 = q
+			t0 = maxf(t0, 0.0)
+			t1 = minf(t1, 1.0)
+		elif absf(a.x) > 0.88:
+			continue
+		if t0 >= t1:
+			continue
+		var best := -INF
+		var best_t := 0.0
+		var best_n := Vector3.DOWN
+		for m: float in ([0.5] if (t1 - t0) * t.long < 0.7 else [0.1, 0.5, 0.9]):
+			var u := lerpf(t0, t1, m)
+			var q := a + d * u
+			if absf(q.z) > 2.9:
+				continue
+			var out := -INF
+			var n := Vector3.DOWN
+			for e in HULL_LINE:
+				var dist: float = (q.z - e[0]) * e[2] + (q.y + HIGH - e[1]) * e[3]
+				if dist > out:
+					out = dist
+					n = Vector3(0, e[3], e[2])
+			var pen := t.r - out
+			if pen > best:
+				best = pen
+				best_t = u
+				best_n = n
+		if best <= 0.0 or best > 0.55:
+			continue
+		var n := basis * best_n.normalized()          # from the crawler into the log
+		var r := t.at(best_t) - n * (t.r - best) - pos
+		var rel := vel + ang_w.cross(r) - t.speed_at(best_t) - (t.axis() * t.spin).cross(-n * t.r)
+		var close := rel.dot(n)
+		var press := clampf(260000.0 * best + close * (5200.0 if close > 0.0 else 2600.0), 0.0, 85000.0)
+		if close > 0.8:
+			knock = maxf(knock, close)
+		rel -= n * close
+		var f := (-rel * (26000.0 if t.fixed else minf(9000.0, 48.0 * t.mass))).limit_length(0.35 * press)
+		_apply(-n * press + f, r)
+		t.push(best_t, n * press - f)
+		t.twist += (-n * t.r).cross(-f).dot(t.axis())
 
 
 ## Trunks that stand. Thin ones break.

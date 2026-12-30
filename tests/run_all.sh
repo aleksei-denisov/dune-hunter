@@ -27,7 +27,7 @@ bad=0
 for pid in $pids; do wait "$pid" || bad=1; done
 # the tracked carrier afterwards, so the speed test is not disturbed too much
 pids=""
-for g in rest drive turn slope mud swim logs speed; do
+for g in rest drive turn slope mud swim logs gat grip weight speed; do
 	"$GODOT" --headless --path . --script res://tests/crawler_tests.gd -- $g > "$out/crawler_$g" 2>&1 &
 	pids="$pids $!"
 done

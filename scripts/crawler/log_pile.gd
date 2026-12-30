@@ -24,6 +24,8 @@ class Trunk extends RefCounted:
 	var twist := 0.0
 	var awake := 0.0              # s
 	var birch := true
+	var bite: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]       # m, how far the grousers of each track have bent on it
+	var bitten: Array[int] = [-99, -99]                           # tick of the last touch
 
 	func axis() -> Vector3:
 		return (b - a) / long

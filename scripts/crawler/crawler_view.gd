@@ -14,6 +14,7 @@ const STEEL := Color("8b8983")
 const HUB := 0.32                 # m above the ground, wheel centres at rest
 const RIM := 0.285                # m, where the track runs on a wheel
 const DRIVE := 0.262              # m, and on the sprocket
+const SHOE := 0.028                # m, from the pins down to the wood
 const AXLE := Vector2(-2.15, 0.62)
 const EYE := Vector3(-0.47, 1.47, -0.93)
 
@@ -643,7 +644,8 @@ static func _arc(out: PackedVector2Array, c: Vector2, r: float, from: Vector2, t
 
 ## The run of the track in (z, y), once around: sprocket, down the front, back along the ground,
 ## up behind, and forward again on top of the wheels. hubs = height of the six wheels.
-func _path(hubs: PackedFloat64Array) -> Array:
+## under = trunks below, as (z, y, radius); loose = how much the upper run hangs.
+func _path(hubs: PackedFloat64Array, under := PackedVector3Array(), loose := 1.0) -> Array:
 	var c: Array[Vector2] = []
 	for w in 6:
 		c.append(Vector2(CrawlerSim.WHEEL_Z[w], hubs[w]))
@@ -651,28 +653,93 @@ func _path(hubs: PackedFloat64Array) -> Array:
 	var top := _tangent(AXLE, DRIVE, c[1], RIM, 1.0)
 	var low := _tangent(AXLE, DRIVE, c[0], RIM, -1.0)
 	_arc(p, AXLE, DRIVE, top, low, 9)
+	_bend(p, c[0] + low * RIM, c[0], under)
 	_arc(p, c[0], RIM, low, Vector2(0, -1), 4)
 	for w in range(1, 5):
+		_bend(p, c[w] + Vector2(-0.05, -RIM), c[w], under)
 		p.append(c[w] + Vector2(-0.05, -RIM))
 		p.append(c[w] + Vector2(0.05, -RIM))
+	_bend(p, c[5] + Vector2(0, -RIM), c[5], under)
 	_arc(p, c[5], RIM, Vector2(0, -1), Vector2(0, 1), 9)
 	for w in range(4, 0, -1):
 		var q := c[w] + Vector2(0, RIM)
 		var last := p[-1]
-		p.append((last + q) * 0.5 - Vector2(0, 0.012))
+		p.append((last + q) * 0.5 - Vector2(0, 0.012 * loose))
 		p.append(q)
 	var end := AXLE + top * DRIVE
 	var from := p[-1]
 	for t: float in [0.3, 0.6, 0.85, 1.0]:
-		p.append(from.lerp(end, t) - Vector2(0, 0.05 * t * (1.0 - t) * 4.0 * 0.6))
+		p.append(from.lerp(end, t) - Vector2(0, 0.05 * t * (1.0 - t) * 4.0 * 0.6 * loose))
 	var long := 0.0
 	for i in p.size() - 1:
 		long += p[i].distance_to(p[i + 1])
 	return [p, long]
 
 
+## The lower run from the last point to `to`, lifted by the trunks it lies on and held down by
+## the wheel before and the one behind (`hub`).
+func _bend(p: PackedVector2Array, to: Vector2, hub: Vector2, under: PackedVector3Array) -> void:
+	const STEPS := 14
+	var from := p[-1]
+	var last := hub - Vector2(CrawlerSim.WHEEL_Z[1] - CrawlerSim.WHEEL_Z[0], 0)
+	var first := hub.x < CrawlerSim.WHEEL_Z[0] + 0.01
+	if first:
+		last = AXLE
+	else:
+		last.y = from.y + RIM
+	var y := PackedFloat64Array()
+	var low := PackedFloat64Array()
+	var high := PackedFloat64Array()
+	var any := false
+	for i in STEPS + 1:
+		var q := from.lerp(to, float(i) / STEPS)
+		var floor_ := -9.0
+		for t in under:
+			var d := q.x - t.x
+			var r := t.z + SHOE
+			if absf(d) < r:
+				floor_ = maxf(floor_, t.y + sqrt(r * r - d * d))
+		var roof := 9.0
+		for k in 2:
+			var round_ := RIM if k or not first else DRIVE
+			var middle := hub if k else last
+			var d := q.x - middle.x
+			if absf(d) < round_:
+				roof = minf(roof, middle.y - sqrt(round_ * round_ - d * d))
+		any = any or floor_ > q.y
+		low.append(floor_)
+		high.append(maxf(roof, q.y))
+		y.append(q.y)
+	if not any:
+		return
+	for n in 14:
+		for i in range(1, STEPS):
+			y[i] = minf(maxf((y[i - 1] + y[i + 1]) * 0.5, low[i]), high[i])
+	for i in range(1, STEPS):
+		p.append(Vector2(lerpf(from.x, to.x, float(i) / STEPS), y[i]))
+
+
+## The trunks near one track, cut along its middle.
+func _trunks_under(side: int) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	var mid := CrawlerSim.HALF_TRACK * (1.0 if side else -1.0)
+	for t in sim._logs:
+		var a := (t.a - position) * basis
+		var b := (t.b - position) * basis
+		if absf(b.x - a.x) < 0.3:
+			continue
+		var u := (mid - a.x) / (b.x - a.x)
+		if u < -0.02 or u > 1.02:
+			continue
+		var c := a.lerp(b, u)
+		c.y += HIGH
+		if absf(c.z) < 2.7 and c.y + t.r > -0.15:
+			out.append(Vector3(c.z, c.y, t.r))
+	return out
+
+
 func _lay_track(side: int, hubs: PackedFloat64Array, run: float) -> void:
-	var got := _path(hubs)
+	var got := _path(hubs, _trunks_under(side), clampf(CrawlerSim.TIGHT / float(sim.tight[side]), 0.5, 2.2))
 	var p: PackedVector2Array = got[0]
 	var step: float = got[1] / _many
 	var s := fposmod(run, step)

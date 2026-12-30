@@ -65,7 +65,7 @@ func go(s: CrawlerSim, time: float, gas := 1.0, stop := 0.0, left := 0.0, right 
 
 func _init() -> void:
 	var want := OS.get_cmdline_user_args()
-	for g in ["rest", "drive", "turn", "slope", "mud", "swim", "logs", "speed", "road"]:
+	for g in ["rest", "drive", "turn", "slope", "mud", "swim", "logs", "gat", "grip", "weight", "speed", "road"]:
 		if want.is_empty() or g in want:
 			print("Crawler: " + g)
 			call("_" + g)
@@ -186,9 +186,12 @@ func _logs() -> void:
 		var s := CrawlerSim.new(m, pile)
 		s.place(384, 384, 0.0)
 		var top := 0.0
+		var deep := 0.0
 		for i in int(9.0 / DT):
 			s.step(DT, 0.5, 0.0, 0.0, 0.0)
 			top = maxf(top, s.pos.y)
+			deep = maxf(deep, inside(s, pile))
+		check(deep < 0.05, "the trunk presses %.1f cm into the wheels at most" % (deep * 100.0))
 		check(s.pos.z < 384 - 7.0, "climbs over a trunk of %d cm, rises %.2f m" % [r * 200, top - 5.0 - CrawlerSim.HIGH])
 		check(s.basis.y.y > 0.9 and s.speed() < 12.0, "and stays on its tracks")
 		var t: LogPile.Trunk = pile.all[0]
@@ -206,6 +209,124 @@ class Empty extends LogPile:
 		map = on
 
 
+## How deep the trunks are inside the wheels and the sprockets, m. The most of all.
+static func inside(s: CrawlerSim, pile: LogPile) -> float:
+	var worst := 0.0
+	for t in pile.all:
+		var a := (t.a - s.pos) * s.basis
+		var b := (t.b - s.pos) * s.basis
+		if absf(b.x - a.x) < 0.5:
+			continue
+		for side in 2:
+			var u := (CrawlerSim.HALF_TRACK * (1.0 if side else -1.0) - a.x) / (b.x - a.x)
+			if u < 0.0 or u > 1.0:
+				continue
+			var c := a.lerp(b, u)
+			for w in 6:
+				var hub := Vector2(CrawlerSim.WHEEL_Z[w], CrawlerSim.WHEEL_R - CrawlerSim.HIGH + s.comp[side * 6 + w] - CrawlerSim.SAG)
+				worst = maxf(worst, CrawlerSim.WHEEL_R + t.r - hub.distance_to(Vector2(c.z, c.y)))
+	return worst
+
+
+## The log road: trunks side by side in the bog.
+func _gat() -> void:
+	var m := Plain.new()
+	m.mud_ = 0.5
+	m.wet_ = 0.6
+	var pile: LogPile = Empty.new(m)
+	for n in 40:
+		pile._lay(384 + 0.1 * sin(n * 2.1), 379.0 - n * 0.31, PI * 0.5 + 0.06 * sin(n * 1.3), 4.4, 0.10 + 0.05 * absf(sin(n * 5.3)), true, false, 0.55)
+	var s := CrawlerSim.new(m, pile)
+	s.place(384, 384, 0.0)
+	var deep := 0.0
+	var t := 0.0
+	var slid := 0.0
+	var n := 0
+	while s.pos.z > 369.0 and t < 25.0:
+		s.step(DT, 0.35, 0.0, 0.0, 0.0)
+		deep = maxf(deep, inside(s, pile))
+		if s.pos.z < 376.0:
+			slid += absf(s.turn[0] * CrawlerSim.SPROCKET - s.vx)
+			n += 1
+		t += DT
+	check(s.pos.z <= 369.0, "over the log road in %.1f s, %.1f km/h" % [t, s.vx * 3.6])
+	check(deep < 0.045, "trunks press %.1f cm into the wheels at most" % (deep * 100.0))
+	check(slid / maxf(n, 1) < 0.15, "the track does not slide on them: %.2f m/s" % (slid / maxf(n, 1)))
+	go(s, 3.0, 0.0, 1.0)
+	check(s.speed() < 0.03, "it stands on the logs, %.3f m/s" % s.speed())
+
+
+## How hard it can pull, and how well it holds against a push from the side.
+func _grip() -> void:
+	for k in [["firm earth", 0.04, 0.1, 0.0, 0.70], ["wet clay", 0.15, 0.5, 0.0, 0.45], ["rock", 0.0, 0.0, 1.0, 0.60]]:
+		var s := plain(k[1], k[2], k[3])
+		go(s, 1.0, 0.0)
+		s.manual = true
+		s.tie(s.bow() + Vector3(0, 0, 9.0))      # a rope to something behind
+		s.hook = Vector3.INF
+		var most := 0.0
+		for i in int(5.0 / DT):
+			var back := (384.0 - 1.5 - s.pos.z) * 60000.0
+			s.vel.z += clampf(back, 0.0, 60000.0) / CrawlerSim.MASS * DT
+			s.step(DT, 1.0, 0.0, 0.0, 0.0)
+			if i > int(3.0 / DT):
+				most += clampf(back, 0.0, 60000.0) / int(2.0 / DT)
+		check(most / (CrawlerSim.MASS * 9.81) > k[4], "pulls %.2f of its weight on %s" % [most / (CrawlerSim.MASS * 9.81), k[0]])
+		print("        slip %.1f m/s, engine %.0f" % [s.slip[0], s.rpm])
+		s = plain(k[1], k[2], k[3])
+		go(s, 1.0, 0.0)
+		var side := 0.0
+		while side < 1.6 and absf(s.pos.x - 384.0) < 0.25:
+			side += DT * 0.25
+			s.vel.x += side * 9.81 * DT
+			s.step(DT, 0.0, 0.0, 0.0, 0.0)
+		check(side > k[4], "holds %.2f of its weight from the side" % side)
+
+
+## Mass that is felt: it dives, rocks, comes down hard, and does not turn on the spot like a toy.
+func _weight() -> void:
+	var s := plain(0.04, 0.1)
+	go(s, 1.5, 0.0)
+	var rest := s.lean().x
+	var up := 0.0
+	for i in int(2.5 / DT):
+		s.step(DT, 1.0, 0.0, 0.0, 0.0)
+		up = maxf(up, s.lean().x - rest)
+	go(s, 6.0)
+	var v := s.vx
+	var down := 0.0
+	var t := 0.0
+	while s.vx > 0.1 and t < 12.0:
+		s.step(DT, 0.0, 1.0, 0.0, 0.0)
+		down = minf(down, s.lean().x - rest)
+		t += DT
+	check(up > deg_to_rad(0.7), "the nose rises %.1f degrees when it pulls away" % rad_to_deg(up))
+	check(down < -deg_to_rad(1.5), "and dives %.1f when it brakes" % rad_to_deg(-down))
+	check(v / t > 2.5 and v / t < 5.5, "brakes with %.1f m/s2" % (v / t))
+	s = plain(0.04, 0.1)
+	go(s, 1.5, 0.0)
+	s.pos.y += 0.35
+	var hard := 0.0
+	var low := 9.0
+	var swings := 0
+	var last := 0.0
+	var level := s.pos.y - 0.35
+	for i in int(4.0 / DT):
+		s.step(DT, 0.0, 0.0, 0.0, 0.0)
+		var n := 0.0
+		for f in s._load:
+			n += f
+		hard = maxf(hard, n)
+		low = minf(low, s.pos.y - level)
+		if s.vel.y * last < 0.0 and absf(s.pos.y - level) > 0.002:
+			swings += 1
+		if absf(s.vel.y) > 0.005:
+			last = s.vel.y
+	check(low < -0.07 and low > -0.25, "dropped from 35 cm it goes %.0f cm into its springs" % (-low * 100.0))
+	check(hard / (CrawlerSim.MASS * 9.81) > 2.0, "and lands with %.1f times its weight" % (hard / (CrawlerSim.MASS * 9.81)))
+	check(swings >= 2 and swings <= 6, "rocks %d times and is still" % swings)
+
+
 func _speed() -> void:
 	var s := plain(0.6, 0.7)
 	go(s, 1.0)
@@ -213,6 +334,19 @@ func _speed() -> void:
 	go(s, 3.0)
 	var one := (Time.get_ticks_usec() - t) / 360.0
 	check(one < 4000.0, "one step takes %.2f ms, there are 8.3" % (one * 0.001))
+	var m := Plain.new()
+	m.mud_ = 0.5
+	m.wet_ = 0.6
+	var pile: LogPile = Empty.new(m)
+	for n in 40:
+		pile._lay(384, 388.0 - n * 0.31, PI * 0.5, 4.4, 0.13, true, false, 0.55)
+	s = CrawlerSim.new(m, pile)
+	s.place(384, 384, 0.0)
+	go(s, 0.5, 0.4)
+	t = Time.get_ticks_usec()
+	go(s, 2.0, 0.4)
+	one = (Time.get_ticks_usec() - t) / 240.0
+	check(one < 5000.0, "and %.2f ms on a log road" % (one * 0.001))
 
 
 ## The whole loop with a simple driver: every place has to be reached.

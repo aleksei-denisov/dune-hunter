@@ -314,6 +314,8 @@ func _physics_process(dt: float) -> void:
 			if t.down and t.fell == 0.0:
 				forest.fell(t)
 				_shake(0.02 + t.r * 0.2)
+	if sim.felt > 6.0:                 # nearly five tonnes come down
+		_shake(minf((sim.felt - 6.0) * 0.0016, 0.045))
 	if sim.knock > 1.0:
 		_shake(minf(sim.knock * 0.012, 0.05))
 	_step += 1
@@ -455,7 +457,13 @@ func _camera(dt: float) -> void:
 	_orbit.y = clampf(_orbit.y, -0.05, 1.35)
 	var b := view.basis
 	_yaw = lerp_angle(_yaw, atan2(-b.z.x, b.z.z), 1.0 - exp(-dt * 2.6))
-	_mid = _mid.lerp(view.position, 1.0 - exp(-dt * 11.0)) if _mid.distance_to(view.position) < 5.0 else view.position
+	if _mid.distance_to(view.position) < 5.0:
+		# the camera does not go up and down with the hull, so one sees how it works on its springs
+		var y := lerpf(_mid.y, view.position.y, 1.0 - exp(-dt * 3.2))
+		_mid = _mid.lerp(view.position, 1.0 - exp(-dt * 9.0))
+		_mid.y = y
+	else:
+		_mid = view.position
 	var side := _orbit.x
 	var up := _orbit.y
 	var far := _far
