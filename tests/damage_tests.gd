@@ -55,7 +55,7 @@ func drop(h: float, level := Damage.REAL) -> BuggySim:
 
 
 ## The strongest setup jumps with the gas open, everything but the shafts is mended in between.
-func hard_landings(most: int) -> BuggySim:
+func hard_landings(most: int, shafts := 1.0) -> BuggySim:
 	var p := BuggyParams.load_json("res://data/vehicles/buggy.json")
 	p.tire_mu_front = 1.3
 	p.tire_mu_rear = 1.3
@@ -67,6 +67,7 @@ func hard_landings(most: int) -> BuggySim:
 	p.final_drive = 5.6
 	var s := BuggySim.new(p, Ground.new())
 	s.harm = Damage.new()
+	s.harm.strengthen("shafts", shafts)
 	for n in most:
 		s.place(0, 0, 0, 2.5)
 		s.roll_at(18)
@@ -105,8 +106,29 @@ func _blows() -> void:
 	var s := car(null, Damage.REAL, true)
 	run(s, 60.0, 1.0)
 	check(not s.harm.shaft.has(0.0), "a minute of full gas breaks no half shaft")
-	s = hard_landings(60)
-	check(s.harm.shaft.has(0.0), "landing on full gas with locked diffs does in the end")
+	check(hard_landings(30).harm.shaft.count(1.0) == 4, "nor do thirty landings on full gas with locked diffs")
+	check(hard_landings(60, 0.6).harm.shaft.has(0.0), "shafts of 60 % strength snap that way")
+	_steep()
+
+
+## What broke them for the player: all wheels, all locked, a turbo, and uphill on full gas.
+func _steep() -> void:
+	var f := WorldField.new()
+	var c := f.find_region(3, 100, 200)
+	var p := BuggyParams.load_json("res://data/vehicles/buggy.json")
+	for q in [["tire_mu_front", 1.3], ["tire_mu_rear", 1.3], ["drivetrain", "AWD"], ["center_diff", "locked"], ["rear_diff", "locked"], ["front_diff", "torsen"], ["max_torque", 490.0], ["torque_rpm", 2300.0], ["boost_bar", 0.8], ["clearance", 0.45], ["max_power_hp", 284.0]]:
+		p.set(q[0], q[1])
+	for k in 400:
+		var at := c + Vector2(sin(k * 7.1), cos(k * 3.3)) * 400.0
+		var n := f.normal(at.x, at.y, 2.0)
+		if n.y < cos(deg_to_rad(20)) and n.y > cos(deg_to_rad(28)):
+			var s := BuggySim.new(p, f)
+			s.harm = Damage.new()
+			s.place(at.x, at.y, atan2(-n.x, n.z), 0.05)
+			run(s, 20.0, 1.0)
+			check(not s.harm.hits.any(func(q): return q[0] == "shaft"), "a climb with the strongest setup breaks none either")
+			return
+	check(false, "a steep slope is found")
 
 
 func _drive() -> void:
@@ -331,6 +353,18 @@ func _levels() -> void:
 	for v in [24.0, 34.0, 45.0]:
 		worst += int(hit(2.0, v, Damage.GENTLE).harm.foot.has(Damage.NONE))
 	check(worst == 0, "gentle: no wheel comes off")
+	var g := Stone.new()
+	g.r = 1.4
+	var tough := car(g)
+	for part in tough.harm.strength:
+		tough.harm.strengthen(part, 4.0)
+	tough.roll_at(24.0)
+	run(tough, 2.5, 0.15)
+	check(tough.harm.is_whole() and not hit(1.4, 24.0).harm.is_whole(), "four times as strong it takes a stone that breaks the factory one")
+	tough.harm.strengthen("arms", NAN)
+	tough.harm.strengthen("wings", 2.0)
+	tough.harm.strengthen("arms", 99)
+	check(tough.harm.strength.arms == 4.0 and tough.harm.strength.size() == 7 and tough.harm.copy().strength == tough.harm.strength, "nonsense is not taken")
 	var s := hit(2.0, 34.0)
 	var frozen := s.harm.copy()
 	check(not frozen.is_whole() and frozen.report() == s.harm.report(), "a copy for the proving ground is just as broken")

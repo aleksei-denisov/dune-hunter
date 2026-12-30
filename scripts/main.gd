@@ -81,12 +81,16 @@ func _ready() -> void:
 	garage.wash_wanted.connect(_wash)
 	garage.mend_wanted.connect(_mend)
 	garage.harm_wanted.connect(_use_harm)
+	garage.strength_wanted.connect(_strengthen)
 	picture = Look.new()
 	if not _auto:
 		_kept.load(picture_file)
 		if _kept.get_value("window", "full", false):
 			_fill_screen(true)
 	sim.harm.level = int(OS.get_environment("DH_HARM")) if _auto else clampi(int(_kept.get_value("damage", "level", Damage.REAL)), 0, 2)
+	if not _auto:
+		for part in sim.harm.strength:
+			sim.harm.strengthen(part, _kept.get_value("strength", part, 1.0))
 	var broken = _kept.get_value("damage", "state", {})
 	if not _auto and sim.harm.level != Damage.OFF and broken is Dictionary:
 		sim.harm.unpack(broken)
@@ -415,6 +419,12 @@ func _use_harm(level: int) -> void:
 	if not _auto:
 		_kept.set_value("damage", "level", level)
 		_kept.save(picture_file)
+
+
+func _strengthen(part: String, times: float) -> void:
+	sim.harm.strengthen(part, times)
+	if not _auto:             # written to the file with the rest when the game ends
+		_kept.set_value("strength", part, sim.harm.strength[part])
 
 
 ## Whether the weather and the hours go on by themselves.

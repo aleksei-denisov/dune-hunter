@@ -24,7 +24,7 @@ const KICK := 1.6
 const SHOCK_FROM := 6.0        # m/s into the bump stop
 const SHOCK_SPAN := 6.0
 const PINCH := 0.158           # m the tyre is pressed in when the rim cuts it on hard ground
-const SHAFT := 2600.0          # Nm a half shaft carries for ever
+const SHAFT := 4000.0          # Nm a half shaft carries for ever
 const FRAME_FROM := 3.2        # m/s of a point of the frame into the ground
 const FRAME_SPAN := 9.0
 const HOT := 150.0             # °C of the oil, the lamp comes on
@@ -43,6 +43,7 @@ class Dent extends RefCounted:
 	var wide := 0.4
 
 var level := REAL
+var strength := {"shafts": 1.0, "box": 1.0, "arms": 1.0, "springs": 1.0, "tyres": 1.0, "engine": 1.0, "frame": 1.0}      # times the factory's, set by the player
 var frozen := false           # on the proving ground: it drives as it is, nothing gets worse
 var hits := []                # for tests: [what, where, how hard]
 
@@ -114,6 +115,7 @@ func _init(how := REAL) -> void:
 
 func copy() -> Damage:
 	var d := Damage.new(level)
+	d.strength = strength.duplicate()
 	for k in ["arm", "toe", "camber", "shock", "weeps", "air", "hole", "tread", "rim", "foot", "shaft", "disc", "fluid", "bleeds", "cogs", "cyl", "coil", "mount", "rod", "bearing", "bar", "wander"]:
 		d.set(k, get(k).duplicate())
 	for k in ["oil", "drip", "fan", "heat", "engine", "visor", "plate", "lining", "play", "belt", "filter", "turbine", "damp"]:
@@ -260,6 +262,12 @@ func pull(torque: float) -> float:
 	return torque * power() if torque > 0.0 else torque
 
 
+## From the setup or a file: only known parts, only sensible numbers.
+func strengthen(part: String, times) -> void:
+	if strength.has(part) and (times is float or times is int) and is_finite(times):
+		strength[part] = clampf(times, 0.5, 4.0)
+
+
 # --- what happens to it -----------------------------------------------------------
 
 func _say(key: String, text: String) -> void:
@@ -290,10 +298,10 @@ func live(car: BuggySim, dt: float) -> void:
 				car.rebuild()
 		if foot[i] != WHOLE and car.grounded(i):
 			scraped = maxf(scraped, _hard(car, i) * smoothstep(1.0, 12.0, fast))
-	_body(car, dt, spare)
+	_body(car, dt, spare * strength.frame)
 	_brakes(car, dt)
-	_gears(car, dt, spare)
-	_breathe(car, dt, spare)
+	_gears(car, dt, spare * strength.box)
+	_breathe(car, dt, spare * strength.engine)
 
 
 ## Belt, plugs, filter, turbo.
@@ -418,15 +426,15 @@ func _wheel(car: BuggySim, i: int, dt: float, spare: float) -> void:
 		had.hub = 0.0
 	# the arm: a blow against the wheel from the front bends it sooner than one from below
 	var force := car.jolt[i] + KICK * car.kick[i]
-	var bend := pow(maxf(force / spare - ARM_FROM, 0.0) / ARM_SPAN, 1.25)
-	bend = maxf(bend, maxf(car.slam[i] / spare - 9.0, 0.0) / 18.0)
+	var bend := pow(maxf(force / (spare * strength.arms) - ARM_FROM, 0.0) / ARM_SPAN, 1.25)
+	bend = maxf(bend, maxf(car.slam[i] / (spare * strength.arms) - 9.0, 0.0) / 18.0)
 	if bend > had.arm:
 		strain(car, i, bend - had.arm, car.kick[i] > 0.35 * car.jolt[i])
 		had.arm = bend
-	_hang(car, i, dt, had, force / spare, spare)
+	_hang(car, i, dt, had, force / (spare * strength.arms), spare)
 	if foot[i] == NONE:
 		return
-	var blow := maxf(car.slam[i] / spare - SHOCK_FROM, 0.0) / SHOCK_SPAN
+	var blow := maxf(car.slam[i] / (spare * strength.springs) - SHOCK_FROM, 0.0) / SHOCK_SPAN
 	if blow > had.shock:
 		var by: float = blow - had.shock
 		had.shock = blow
@@ -440,7 +448,7 @@ func _wheel(car: BuggySim, i: int, dt: float, spare: float) -> void:
 	if foot[i] == WHOLE and air[i] > 0.0:
 		# the rim cuts the tyre on what does not give: rock, asphalt, a stone in the sand
 		var firm := maxf(_hard(car, i), smoothstep(11000.0, 24000.0, car.kick[i]))
-		var cut := maxf(car.crush[i] / lerpf(1.0, spare, 0.4) - PINCH, 0.0) / 0.05 * firm
+		var cut := maxf(car.crush[i] / lerpf(1.0, spare * strength.tyres, 0.4) - PINCH, 0.0) / 0.05 * firm
 		if cut > had.pinch:
 			var by: float = cut - had.pinch
 			had.pinch = cut
@@ -451,8 +459,8 @@ func _wheel(car: BuggySim, i: int, dt: float, spare: float) -> void:
 				hole[i] = minf(hole[i] + 0.02 + 0.45 * by * by, 1.5)
 				_say("tyre%d" % i, "Прокол: %s" % WHEELS[i])
 	# the half shaft tires above what it is made for
-	if shaft[i] > 0.0 and car.twist[i] > SHAFT * spare:
-		shaft[i] -= dt * 60.0 * pow(car.twist[i] / (SHAFT * spare) - 1.0, 2.0) * (1.0 if level == REAL else 0.35)
+	if shaft[i] > 0.0 and car.twist[i] > SHAFT * spare * strength.shafts:
+		shaft[i] -= dt * 60.0 * pow(car.twist[i] / (SHAFT * spare * strength.shafts) - 1.0, 2.0) * (1.0 if level == REAL else 0.35)
 		if shaft[i] <= 0.0:
 			shaft[i] = 0.0
 			hits.append(["shaft", i, car.twist[i]])
@@ -463,7 +471,7 @@ func _wheel(car: BuggySim, i: int, dt: float, spare: float) -> void:
 
 ## Spring, upper mount and wheel bearing.
 func _hang(car: BuggySim, i: int, dt: float, had: Dictionary, force: float, spare: float) -> void:
-	var fall := maxf(car.slam[i] / spare - 7.0, 0.0)
+	var fall := maxf(car.slam[i] / (spare * strength.springs) - 7.0, 0.0)
 	if fall > had.coil:
 		var by: float = fall - had.coil
 		had.coil = fall
@@ -488,7 +496,7 @@ func _hang(car: BuggySim, i: int, dt: float, had: Dictionary, force: float, spar
 		bearing[i] -= 0.7 * (hit - had.hub)
 		had.hub = hit
 	if bearing[i] < 0.6 and car.grounded(i):           # once it has play it eats itself up
-		bearing[i] -= absf(car.omega[i]) * car.radius[i] * dt / (6000.0 + 24000.0 * bearing[i]) / spare
+		bearing[i] -= absf(car.omega[i]) * car.radius[i] * dt / (6000.0 + 24000.0 * bearing[i]) / (spare * strength.arms)
 		_say("hub%d" % i, "Гудит ступица: %s" % WHEELS[i])
 	bearing[i] = maxf(bearing[i], 0.0 if level == REAL else 0.25)
 	if bearing[i] <= 0.0:
@@ -556,7 +564,7 @@ func _run_engine(car: BuggySim, dt: float) -> void:
 	if frozen:
 		return
 	var wear := maxf(heat - SEIZES, 0.0) / 1500.0 + 0.022 * (1.0 - pressure()) * rev
-	engine = maxf(engine - wear * dt, 0.0 if level == REAL else 0.4)
+	engine = maxf(engine - wear * dt / strength.engine, 0.0 if level == REAL else 0.4)
 	if engine <= 0.0:
 		serial += 1
 		_say("dead", "Мотор заклинило")

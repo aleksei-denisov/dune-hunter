@@ -77,6 +77,15 @@ const CHART := {"bumps": "Ход задней подвески, %", "jump": "Х�
 const SHOWS := {"clearance": "jump", "travel_front": "jump", "travel_rear": "jump", "bypass_gain": "jump", "bump_stop_stiffness": "jump",
 	"front_weight": "turn", "cg_above_floor": "turn", "loose_mass": "turn", "anti_roll_front": "turn", "anti_roll_rear": "turn", "mass": "start",
 	"engine_brake": "stop", "brake_force": "stop", "brake_bias_front": "stop", "lsd_coast": "turn"}
+const STRENGTH := [            # of what can break, 100 % = as built
+	["shafts", "Полуоси", "100% держат 4000 Нм на колесо. Блокировки, цепкие шины и турбина нагружают их сильнее всего."],
+	["box", "Сцепление и коробка", "Как долго терпят пробуксовку и приземления под газом."],
+	["arms", "Рычаги, тяги и ступицы", "Какой удар в колесо они выдержат и не погнутся."],
+	["springs", "Пружины и амортизаторы", "Какой пробой подвески они переживут."],
+	["tyres", "Шины", "Насколько труднее пробить их камнем."],
+	["engine", "Мотор", "Как долго терпит перегрев, пыль и работу без масла. Ремень и турбина тоже."],
+	["frame", "Рама и навеска", "Вмятины, фары, бампер, картер и визор."],
+]
 const PANEL := 500.0          # width of the left side
 const LOW := 292.0            # height of the paper with the figures and of the keys below it
 const HEAD := 66.0            # height of the strip above the picture
@@ -401,6 +410,7 @@ signal living_wanted(roams: bool, pace: int)
 signal wash_wanted
 signal mend_wanted
 signal harm_wanted(level: int)
+signal strength_wanted(part: String, times: float)
 
 
 func _run_test(kind: String) -> void:
@@ -587,7 +597,8 @@ func _slider(parent: Control, key: String, text: String, lo: float, hi: float, s
 		if not _busy:
 			_clicks.hit(0)
 			write.call(x)
-			_changed(key))
+			if not key.begins_with("strength_"):       # that does not change how it drives
+				_changed(key))
 	_refresh.append(func():
 		s.value = read.call()
 		show_it.call(s.value))
@@ -666,6 +677,11 @@ func _repairs(page: Control) -> void:
 			harm_wanted.emit(i)
 			refresh(),
 			"Щадящие: всё крепче, колёса не отрываются, мотор не заклинит. Реалистичные: по-настоящему. Нет: багги сразу цел и ничего не ломается.")
+	_heading(page, "Прочность")
+	for r in STRENGTH:
+		var part: String = r[0]
+		_slider(page, "strength_" + part, r[1], 0.5, 4.0, 0.1, "%", 100.0, r[2],
+				func(): return sim.harm.strength[part] if sim.harm else 1.0, func(v): strength_wanted.emit(part, v), func(): return null)
 
 
 func _transmission(page: Control) -> void:
