@@ -167,6 +167,12 @@ func _run() -> void:
 	await tap(KEY_TAB)
 	await wait(5)
 	check(main.field.wet > 0.5, "and the wheels feel it")
+	var kept: Vector3 = main.sim.vel
+	main.sim.surfaces[0].pool = 1.0
+	main.sim.vel = -main.sim.basis.z * 20.0
+	main.effects._splash(0, true, 0.0, Transform3D.IDENTITY)
+	check(main.effects.splash[0] > 0.9 and main.effects._water[0].emitting, "a puddle splashes")
+	main.sim.vel = kept
 	await tap(KEY_TAB)
 	main.garage.sky_wanted.emit(Look.AFTERNOON, 0, 0)
 	await tap(KEY_TAB)

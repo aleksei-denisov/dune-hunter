@@ -8,10 +8,13 @@ const STEP := 0.4             # m between segments
 var sim: BuggySim
 var _dust: Array[GPUParticles3D] = []
 var _burst: GPUParticles3D
+var _water: Array[GPUParticles3D] = []
+var splash := PackedFloat64Array([0, 0, 0, 0])     # water flying off each wheel, 0 .. 1
 var _ruts: MultiMesh
 var _rut_node: MultiMeshInstance3D
 var _next := 0
 static var _puff_tex: ImageTexture
+static var _drop_tex: ImageTexture
 var _last: Array = [null, null, null, null]
 
 
@@ -20,6 +23,8 @@ func _init(car: BuggySim) -> void:
 	for i in 4:
 		_dust.append(_emitter(i >= 2))
 		add_child(_dust[i])
+		_water.append(_spray())
+		add_child(_water[i])
 	_burst = _emitter(true)
 	_burst.one_shot = true
 	_burst.explosiveness = 0.95
@@ -104,6 +109,53 @@ func _emitter(rear: bool) -> GPUParticles3D:
 	return e
 
 
+## Water off a wheel: heavier and quicker than dust, thrown up and to the sides, soon gone.
+func _spray() -> GPUParticles3D:
+	var e := _emitter(true)
+	e.amount = 190
+	e.lifetime = 0.75
+	var pm := e.process_material as ParticleProcessMaterial
+	pm.direction = Vector3(0, 0.75, 1)
+	pm.spread = 30.0
+	pm.gravity = Vector3(0, -8.0, 0)
+	pm.inherit_velocity_ratio = 0.55       # the tread carries it along
+	pm.scale_min = 0.35
+	pm.scale_max = 1.2
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(0.16, 0.04, 0.10)
+	e.emitting = false
+	var mat := e.draw_pass_1.surface_get_material(0) as StandardMaterial3D
+	mat.albedo_texture = _drops()
+	mat.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_ALPHA       # no blots in front of the eye
+	mat.distance_fade_min_distance = 1.0
+	mat.distance_fade_max_distance = 5.0
+	return e
+
+
+## A handful of drops in a thin mist.
+static func _drops() -> ImageTexture:
+	if _drop_tex:
+		return _drop_tex
+	var dice := RandomNumberGenerator.new()
+	dice.seed = 3
+	var img := Image.create(128, 128, true, Image.FORMAT_RGBA8)
+	for y in 128:
+		for x in 128:
+			var d := Vector2(x - 63.5, y - 63.5).length() / 64.0
+			img.set_pixel(x, y, Color(1, 1, 1, 0.27 * smoothstep(1.0, 0.1, d)))
+	for k in 260:
+		var at := Vector2.from_angle(dice.randf() * TAU) * 58.0 * sqrt(dice.randf()) + Vector2(64, 64)
+		var r := 0.25 + 0.9 * pow(dice.randf(), 4.0)
+		for y in range(maxi(int(at.y - r - 1), 0), mini(int(at.y + r + 2), 128)):
+			for x in range(maxi(int(at.x - r - 1), 0), mini(int(at.x + r + 2), 128)):
+				var a := clampf(r + 0.5 - Vector2(x, y).distance_to(at), 0.0, 1.0) * 0.55
+				if a > img.get_pixel(x, y).a:
+					img.set_pixel(x, y, Color(1, 1, 1, a))
+	img.generate_mipmaps()
+	_drop_tex = ImageTexture.create_from_image(img)
+	return _drop_tex
+
+
 ## A ragged ball of dust.
 static func _puff() -> ImageTexture:
 	if _puff_tex:
@@ -147,14 +199,15 @@ func update() -> void:
 	var lit := Color(1.25, 1.18, 1.08) * Look.day
 	for e: GPUParticles3D in _dust + [_burst]:
 		(e.draw_pass_1.surface_get_material(0) as StandardMaterial3D).albedo_color = Color(lit.r, lit.g, lit.b)
+	for e in _water:      # drops scatter the light of the whole sky, they are brighter than the wet ground
+		var c := clampf(Look.day.get_luminance() * 2.3, 0.05, 1.1)
+		(e.draw_pass_1.surface_get_material(0) as StandardMaterial3D).albedo_color = Color(c, c, c)
 	var dry := 1.0 - 0.85 * Look.wet
 	for i in 4:
 		var hub := sim.pos + sim.basis * sim.hub_local(i)
 		var on := sim.grounded(i)
 		var slip := absf(sim.slip_speed[i])
 		var spray := clampf(slip / 9.0 + sim.speed() / 55.0 + absf(sin(sim.alpha[i])) * sim.speed() / 25.0, 0.0, 1.0) * (0.45 + sim.soft[i]) * sim.surfaces[i].dust * dry
-		var pool := sim.surfaces[i].pool
-		spray = maxf(spray, pool * clampf(sim.speed() / 14.0, 0.0, 1.0))      # water out of a puddle
 		var e := _dust[i]
 		e.emitting = on and spray > 0.05
 		e.amount_ratio = clampf(spray, 0.0, 1.0)
@@ -164,8 +217,27 @@ func update() -> void:
 		e.global_transform = Transform3D(back, contact)
 		var pm := e.process_material as ParticleProcessMaterial
 		pm.initial_velocity_max = 2.5 + minf(slip, 14.0) * 0.75
-		pm.color = sim.surfaces[i].color.linear_to_srgb().lightened(0.18).lerp(Color(0.62, 0.62, 0.60), pool * 0.8)
+		pm.color = sim.surfaces[i].color.linear_to_srgb().lightened(0.18)
+		_splash(i, on, slip, e.global_transform)
 		_rut(i, on, hub)
+
+
+## A wheel is through a puddle in a few hundredths of a second, the water flies on for longer.
+func _splash(i: int, on: bool, slip: float, from: Transform3D) -> void:
+	var s := sim.surfaces[i]
+	var v := sim.speed()
+	var now := 0.0
+	if on and sim.ground.wet > 0.0:
+		now = maxf(s.pool * clampf(v / 11.0 + slip / 12.0, 0.0, 1.0), s.film * (0.40 * smoothstep(9.0, 28.0, v) + 0.25 * clampf(slip / 10.0, 0.0, 1.0)))
+	splash[i] = maxf(now, splash[i] - get_process_delta_time() / 0.22)
+	var e := _water[i]
+	e.emitting = splash[i] > 0.04
+	e.amount_ratio = clampf(splash[i], 0.0, 1.0)
+	e.global_transform = from
+	var pm := e.process_material as ParticleProcessMaterial
+	pm.initial_velocity_min = 1.5 + v * 0.06
+	pm.initial_velocity_max = 3.0 + v * 0.22 + minf(slip, 12.0) * 0.3
+	pm.color = Color(0.90, 0.91, 0.90, 0.45 + 0.55 * splash[i])
 
 
 func _rut(i: int, on: bool, hub: Vector3) -> void:
