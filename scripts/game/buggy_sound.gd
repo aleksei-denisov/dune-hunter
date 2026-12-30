@@ -20,6 +20,7 @@ var _stop_wait := 0.0
 var hose := 0.0               # 1 while the buggy is washed
 var still := 0.0              # 1 while it is repaired
 var _burst_tyres := 0
+var _beat := 0.0
 var struck := 0.0             # 1 while the jet beats on it, 0 past it
 
 
@@ -33,7 +34,7 @@ func _init() -> void:
 	_loops["jet"] = AudioStreamPlayer.new()
 	_loops["jet"].stream = _hiss()
 	add_child(_loops["jet"])
-	for k in [["leak", _made(_leak)], ["flap", _made(_flap)], ["scrape", _made(_scrape)], ["rattle", _made(_knocking)]]:
+	for k in [["leak", _made(_leak)], ["flap", _made(_flap)], ["scrape", _made(_scrape)], ["rattle", _made(_knocking)], ["hum", _made(_hum)]]:
 		_loops[k[0]] = _own(k[1], true)
 	for k in [["crunch", _made(_crunch, 0.9)], ["bang", _made(_burst, 0.7)], ["nuts", _made(_nuts, 0.55)], ["hammer", _made(_hammer, 0.5)]]:
 		_shots[k[0]] = _own(k[1], false)
@@ -122,6 +123,11 @@ static func _knocking(t: float, x: float, low: float) -> float:
 	return (sin(u * TAU * 310.0) * 0.6 + sin(u * TAU * 870.0) * 0.25 + x * 0.12 + low * 0.4) * exp(-u * 70.0)
 
 
+## A wheel bearing without grease.
+static func _hum(t: float, x: float, low: float) -> float:
+	return (sin(t * TAU * 92.0) * 0.4 + sin(t * TAU * 184.0 + sin(t * TAU * 8.0)) * 0.25 + low * 1.1 + (x - low) * 0.10) * (0.7 + 0.3 * sin(t * TAU * 16.0))
+
+
 ## Pipes and brackets giving way.
 static func _crunch(t: float, x: float, low: float) -> float:
 	var v := 0.0
@@ -183,6 +189,14 @@ func update(sim: BuggySim, dt: float) -> void:
 	var alive := (1.0 - hose) * (1.0 - still) * (0.0 if sim.harm and sim.harm.is_dead() else 1.0)      # off while it is washed
 	var drive := demand * (0.22 + 0.26 * sqrt(rev)) * alive
 	var coast := (0.14 + 0.11 * rev) * (1.0 - 0.7 * demand) * alive
+	if sim.harm and alive > 0.0:
+		# a cylinder that does not fire leaves a hole in the beat; without its silencer it roars
+		var gaps := 1.0 - sim.harm.fires()
+		_beat = fmod(_beat + dt * clampf(_rpm / 120.0, 6.0, 14.0), 1.0)
+		var beat := 1.0 - minf(gaps * 2.2, 0.8) * float(_beat < 0.45)
+		var roar := 1.7 if sim.harm.lost.has("pipe") else 1.0
+		drive *= beat * roar
+		coast *= beat * roar
 	_wear(sim, rev, alive)
 	for i in 4:
 		var a: float = ANCHORS[i]
@@ -242,7 +256,7 @@ func update(sim: BuggySim, dt: float) -> void:
 func _wear(sim: BuggySim, rev: float, alive: float) -> void:
 	var h := sim.harm
 	if h == null or h.level == Damage.OFF:
-		for n in ["leak", "flap", "scrape", "rattle"]:
+		for n in ["leak", "flap", "scrape", "rattle", "hum"]:
 			_loop(n, 0.0, 1.0)
 		return
 	var air := 0.0
@@ -260,6 +274,11 @@ func _wear(sim: BuggySim, rev: float, alive: float) -> void:
 	_loop("scrape", 0.40 * h.scraped, 0.75 + sim.speed() / 60.0)
 	var sick := maxf(1.0 - h.pressure(), smoothstep(0.9, 0.3, h.engine))
 	_loop("rattle", 0.34 * sick * alive, (400.0 + 6000.0 * rev) / 60.0 / 20.0)
+	var hums := 0.0
+	for i in 4:
+		if h.foot[i] != Damage.NONE:
+			hums = maxf(hums, smoothstep(0.8, 0.1, h.bearing[i]) * smoothstep(1.0, 15.0, absf(sim.omega[i]) * sim.radius[i]))
+	_loop("hum", 0.40 * hums, 0.6 + sim.speed() / 30.0)
 	if h.bang > 0.06:
 		shot("crunch", clampf(0.18 + 0.8 * h.bang, 0.0, 0.9), 1.15 - 0.4 * clampf(h.bang, 0.0, 1.0))
 	h.bang = 0.0

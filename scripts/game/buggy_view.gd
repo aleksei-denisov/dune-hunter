@@ -585,9 +585,11 @@ func _motor() -> void:
 		k.use(Color("9c8a78"), 0.42, 0.85)
 		for dz: float in [-0.105, 0.105]:
 			k.pipe([Vector3(0.345 * s, 0.16, z + dz), Vector3(0.36 * s, 0.085, z + dz + 0.02), Vector3((0.32 + dz * 0.3) * s, 0.06 + dz * 0.25, z + 0.30), Vector3((0.05 + (0.03 if dz > 0 else 0.0)) * s, 0.10 + dz * 0.3, z + 0.40), Vector3(0.028 * s, 0.13 + dz * 0.25, z + 0.44)], 0.019, 0.09, 10)
-	k.use(Color("7d6f66"), 0.4, 0.85)
-	k.lathe([Vector2(0, 0.0), Vector2(0, 0.055), Vector2(0.05, 0.058), Vector2(0.11, 0.034), Vector2(0.18, 0.034), Vector2(0.21, 0.062), Vector2(0.52, 0.062), Vector2(0.55, 0.036), Vector2(0.62, 0.036), Vector2(0.62, 0.030), Vector2(0.50, 0.028)],
+	var pipe := Parts.new()
+	pipe.use(Color("7d6f66"), 0.4, 0.85)
+	pipe.lathe([Vector2(0, 0.0), Vector2(0, 0.055), Vector2(0.05, 0.058), Vector2(0.11, 0.034), Vector2(0.18, 0.034), Vector2(0.21, 0.062), Vector2(0.52, 0.062), Vector2(0.55, 0.036), Vector2(0.62, 0.036), Vector2(0.62, 0.030), Vector2(0.50, 0.028)],
 			Parts.along(Vector3(0.0, 0.13, z + 0.42), Vector3(0.0, 0.62, z + 0.60)), 20)
+	_part("pipe", pipe.node(_engine, _mat), false)
 	# cooling: shroud with the fan, tin around the cylinders
 	k.use(BLACK, 0.35, 0.3)
 	k.box(Vector3(0.60, 0.16, 0.13), Vector3(0, 0.44, z - 0.20), 0.05)
@@ -657,6 +659,7 @@ func _motor() -> void:
 			belt.quad([p + d * e, q + d * e, q + d * e + out * 0.005, p + d * e + out * 0.005], [n, n, n, n])
 	var b := belt.node(_engine, _mat)
 	b.position.z = z + 0.235
+	_part("belt", b, false)
 	# lower and upper pulley share one plane
 	_pulleys[0].position.z = z + 0.235
 	_pulleys[1].position.z = z + 0.235
@@ -876,8 +879,9 @@ func draw(f: float) -> void:
 		local.y += sim.ext[i] - lerpf(_prev_ext[i], sim.ext[i], f)
 		local.y -= 0.20 * _lift
 		_hubs[i].position = local
-		_hubs[i].rotation = Vector3(0, -(sim.rack if i < 2 else 0.0) - harm.aim(i), -harm.camber[i])
-		_spinners[i].basis = Basis(Vector3.RIGHT, -sim.spin_angle[i]) * Basis(Vector3.UP, 0.075 * harm.rim[i])
+		var turned := sim.rack if i < 2 and not harm.is_loose(i) else 0.0
+		_hubs[i].rotation = Vector3(0, -turned - harm.aim(i), -harm.camber[i])
+		_spinners[i].basis = Basis(Vector3.RIGHT, -sim.spin_angle[i]) * Basis(Vector3.UP, 0.075 * harm.rim[i] + 0.05 * (1.0 - harm.bearing[i]))
 		_soften(i)
 		var side := 1.0 if i % 2 == 1 else -1.0
 		var n: Dictionary = _links[i]
@@ -892,9 +896,15 @@ func draw(f: float) -> void:
 		var foot := low.lerp(Vector3(side * 0.33, y0 + 0.02, local.z), 0.18) + Vector3(0, 0.02, 0)
 		var top := Vector3(side * 0.37, y0 + 0.62, local.z)
 		var dir := (top - foot).normalized()
+		if harm.mount[i] <= 0.0:   # torn off above: it lies outwards over the arm and swings
+			dir = (dir + Vector3(side * 1.5, 0.12 * sin(sim.ext[i] * 40.0), -0.5)).normalized()
+			top = foot + dir * 0.52
 		_stretch(n.rod, foot, top)
 		_stretch(n.shock, top, top - dir * 0.24)
-		_stretch(n.spring, foot + dir * 0.05, top - dir * 0.04)
+		if harm.coil[i] <= 0.0:    # broken: what is left of it sits crooked on its seat
+			_stretch(n.spring, foot + dir * 0.05, foot + dir * 0.23 + Vector3(0, 0, 0.035))
+		else:
+			_stretch(n.spring, foot + dir * 0.05, top - dir * 0.04)
 		n.drive.visible = i > 1 or sim.p.drivetrain != "RWD"
 		var from := Vector3(side * 0.17, drive if i > 1 else y0 + 0.14, local.z)
 		if harm.is_cut(i):         # the broken half hangs down and turns with the gearbox
@@ -902,7 +912,7 @@ func draw(f: float) -> void:
 		_stretch(n.drive, from, inner)
 		if i < 2:
 			var arm := Vector3(0, 0.0, 0.11).rotated(Vector3.UP, -sim.rack)
-			_stretch(n.tie, Vector3(side * 0.20 + sim.steer * 0.10, y0 + 0.14, local.z + 0.12), local - Vector3(side * 0.13, 0, 0) + arm)
+			_stretch(n.tie, Vector3(side * 0.20 + sim.steer * 0.10, y0 + 0.14, local.z + 0.12), local - Vector3(side * 0.13, 0, 0) + arm if not harm.is_loose(i) else Vector3(side * 0.42, y0 - 0.10, local.z + 0.20))
 	to_car = Transform3D(Basis.IDENTITY, Vector3(0, -y0, 0)) * transform.affine_inverse()
 	_mat.set_shader_parameter("to_car", to_car)
 	_brake_mat.set_shader_parameter("to_car", to_car)
@@ -918,8 +928,9 @@ func live(dt: float) -> void:
 	if runs:
 		_turn = fmod(_turn + minf(sim.rpm / 60.0 * TAU, 40.0) * dt, TAU * 50.0)
 	for p in _pulleys:
-		p.rotation.z = -_turn * float(p.get_meta("ratio"))
-	var shake := 0.0012 * clampf(1.6 - sim.rpm / 3500.0, 0.25, 1.0)
+		if p == _pulleys[0] or harm.belt > 0.0:
+			p.rotation.z = -_turn * float(p.get_meta("ratio"))
+	var shake := (0.0012 + 0.010 * (1.0 - harm.fires())) * clampf(1.6 - sim.rpm / 3500.0, 0.25, 1.0)      # on three cylinders it hops
 	_engine.position = Vector3(sin(_turn * 7.1), cos(_turn * 9.3), 0) * shake
 	_engine.rotation.z = -sim.throttle * 0.012
 	_light_up(dt)
@@ -1121,9 +1132,18 @@ func _break(dt: float) -> void:
 	var hot := smoothstep(Damage.HOT - 8.0, Damage.HOT + 35.0, harm.heat)
 	var burnt := (1.0 - harm.pressure()) * smoothstep(0.1, 0.6, sim.rpm / sim.p.redline)
 	var smokes := maxf(hot, 0.7 * burnt) if not harm.is_dead() else smoothstep(60.0, 140.0, harm.heat)
+	var from := Vector3(0, _y0() + 0.55, sim.p.b() + 0.42)
+	# what comes out of the exhaust: blue from the turbo, black when it cannot breathe or misses
+	var soot := maxf(0.5 * smoothstep(0.55, 0.1, harm.filter), 0.9 * (1.0 - harm.fires())) * sim.throttle * float(sim.rpm > 1.0)
+	var blue := 0.8 * (1.0 - harm.turbine) * (0.3 + 0.7 * sim.throttle) * float(sim.rpm > 1.0 and sim.p.boost_bar > 0.0)
+	var black := 0.75 * smoothstep(0.6, 1.0, smokes) * float(harm.engine < 0.5)
+	if maxf(soot, blue) > smokes:
+		smokes = minf(maxf(soot, blue), 0.6)
+		black = 0.85 if soot > blue else 0.0
+		from = Vector3(0, _y0() + (0.75 if not harm.lost.has("pipe") else 0.15), sim.p.b() + 1.0)
 	if harm.level == Damage.OFF or mending >= 0.0 or washing >= 0.0:
 		smokes = 0.0
-	wreck.smoke(global_transform * (_shell.position + Vector3(0, _y0() + 0.55, sim.p.b() + 0.42)), smokes, 0.75 * smoothstep(0.6, 1.0, smokes) * float(harm.engine < 0.5))
+	wreck.smoke(global_transform * (_shell.position + from), smokes, black)
 	var at := Vector3(0, _y0(), 0.5)
 	for i in 4:
 		if harm.foot[i] != Damage.WHOLE and sim.grounded(i):

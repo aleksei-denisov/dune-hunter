@@ -53,13 +53,22 @@ func _draw() -> void:
 	for i in 4:
 		if worst[i] > 0.0:
 			_ring(at[i], Vector2(21, 34) * K, 1.0 + worst[i] * 1.6, i)
-	if harm.engine < 0.95 or harm.oil < 0.95 or harm.fan < 0.95 or harm.lining < 0.95 or harm.cogs.count(1.0) < 8:
+	if harm.engine < 0.95 or harm.oil < 0.95 or harm.fan < 0.95 or harm.lining < 0.95 or harm.belt < 0.5 or harm.filter < 0.7 or harm.turbine < 0.9 or harm.fires_dry() < 0.98 or harm.cogs.count(1.0) < 8:
 		_ring(middle + Vector2(0, 88) * K, Vector2(26, 22) * K, 2.0, 5)
 	if not harm.dents.is_empty():
 		for d in harm.dents:
 			var spot := middle + Vector2(d.at.x, d.at.z) * 52.0 * K
 			for k in 3:
 				draw_line(spot + Vector2(-6, -4 + k * 4), spot + Vector2(6, -7 + k * 4), Shop.RED, 1.5, true)
+	var fits := 0
+	var long := 0
+	while fits < below.size() and long + below[fits].length() < 112:
+		long += below[fits].length() + 2
+		fits += 1
+	if fits < below.size():
+		var rest := below.size() - fits
+		below.resize(fits)
+		below.append("ещё %d" % rest)
 	var text := ", ".join(below) if not below.is_empty() else ("" if worst.max() > 0.0 else "Всё цело, можно ехать")
 	draw_line(Vector2(14, 226), Vector2(r.end.x - 14, 226), Color(Shop.INK, 0.25), 1.0)
 	draw_multiline_string(Shop.plain(), Vector2(14, 243), text, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 28, 15, 3, Shop.INK)

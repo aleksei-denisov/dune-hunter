@@ -196,7 +196,7 @@ func live(dt: float) -> void:
 		var held := sim.harm.pressure()
 		if held < 1.0:             # the pump draws air now and then
 			oil *= held * (1.0 - 0.35 * (1.0 - held) * (0.5 + 0.5 * sin(_clock * 9.0) * sin(_clock * 5.3)))
-		if held < 0.75 or sim.harm.is_dead():
+		if held < 0.75 or sim.harm.is_dead() or sim.harm.belt <= 0.0:
 			red = 1.0
 		elif sim.harm.heat > Damage.HOT:
 			red = float(fmod(_clock, 0.6) < 0.35)

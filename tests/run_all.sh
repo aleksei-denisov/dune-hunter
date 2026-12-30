@@ -21,7 +21,7 @@ for g in hills hold ground stones; do
 	"$GODOT" --headless --path . --script res://tests/stability_tests.gd -- $g > "$out/stability_$g" 2>&1 &
 	pids="$pids $!"
 done
-for g in blows drive engine levels wear; do
+for g in blows drive engine levels wear motor springs; do
 	"$GODOT" --headless --path . --script res://tests/damage_tests.gd -- $g > "$out/damage_$g" 2>&1 &
 	pids="$pids $!"
 done

@@ -496,6 +496,9 @@ func step(dt: float, throttle_in: float, brake_in: float, steer_in: float) -> vo
 	brake = clampf(brake_in, 0.0, 1.0)
 	steer = move_toward(steer, clampf(steer_in, -p.max_steer, p.max_steer), p.steer_rate * dt)
 	var spool := p.boost_target(rpm, throttle)
+	if harm:
+		spool *= harm.turbine
+		_swivel(dt)
 	boost = lerpf(boost, spool, 1.0 - exp(-dt / maxf(p.boost_lag * (1.0 if spool > boost else 0.4), 0.02)))
 	_probe_ground(dt)
 	var h := dt / SUBSTEPS
@@ -514,6 +517,20 @@ func step(dt: float, throttle_in: float, brake_in: float, steer_in: float) -> vo
 		if gear != 0 and not shifting():
 			carried = (twist[0] + twist[1] + twist[2] + twist[3]) / maxf(absf(_gear_ratio()), 0.1)
 		harm.live(self, dt)
+
+
+## A front wheel whose tie rod is broken trails behind where the car goes, like that of a trolley,
+## and shakes from side to side.
+func _swivel(dt: float) -> void:
+	for i in 2:
+		if not harm.is_loose(i):
+			continue
+		var v := vel + basis * ang.cross(_hub_local(i))
+		var fwd := v.dot(-basis.z)
+		var want := 0.55 * signf(harm.wander[i] + 0.001)
+		if fwd > 0.5:
+			want = clampf(atan2(v.dot(basis.x), fwd) + 0.10 * sin(spin_angle[i] * 0.5) * smoothstep(1.0, 8.0, fwd), -0.6, 0.6)
+		harm.wander[i] = lerpf(harm.wander[i], want, 1.0 - exp(-dt * minf(1.0 + absf(fwd) * 0.8, 9.0)))
 
 
 ## Ground plane under every wheel, once a tick; the substeps slide on it.
@@ -593,9 +610,9 @@ func _substep(h: float) -> void:
 			# and it lets go slowly from deep down, so the springs do not throw the body back up
 			c = _rebound[i] * lerpf(1.0, REBOUND_DEEP, smoothstep(0.35, 0.85, comp / travel[i]))
 		if harm:                                   # without its oil it hardly holds
-			c *= lerpf(0.12, 1.0, harm.shock[i])
+			c *= lerpf(0.12, 1.0, harm.shock[i]) if harm.mount[i] > 0.0 else 0.03
 		c = minf(c * give, 0.7 * _mu_hub[i] / h)   # the most an explicit step can take
-		var f := _preload[i] + _spring[i] * comp + c * closing
+		var f := (_preload[i] + _spring[i] * comp) * (harm.springs(i) if harm else 1.0) + c * closing
 		var into := p.bump_stop_length - ext[i]
 		if into > 0.0:
 			bottomed = maxf(bottomed, closing)
@@ -606,8 +623,8 @@ func _substep(h: float) -> void:
 		if comp < 0.0:   # hanging on the droop limiter
 			f = 60000.0 * comp + 700.0 * closing
 		fs[i] = f
-	var bar_f := p.anti_roll_front * (ext[1] - ext[0])
-	var bar_r := p.anti_roll_rear * (ext[3] - ext[2])
+	var bar_f := p.anti_roll_front * (ext[1] - ext[0]) * (harm.bar[0] if harm else 1.0)
+	var bar_r := p.anti_roll_rear * (ext[3] - ext[2]) * (harm.bar[1] if harm else 1.0)
 	fs[0] += bar_f
 	fs[1] -= bar_f
 	fs[2] += bar_r
@@ -629,7 +646,7 @@ func _substep(h: float) -> void:
 		v += up * (hub_vel[i] - v.dot(up))
 		dist[i] = (pos + r - _plane_p[i]).dot(n) + sink[i]
 		gap[i] = dist[i]
-		var axle := steered if i < 2 else right
+		var axle := steered if i < 2 and not (harm and harm.is_loose(i)) else right
 		var stiff := p.tyre_stiffness
 		if harm:
 			var aim := harm.aim(i)
@@ -777,7 +794,7 @@ func _substep(h: float) -> void:
 		var planing := lerpf(1.0, 0.6, smoothstep(4.0, 20.0, absf(vl[i])))
 		var crr := p.roll_firm * surfaces[i].roll * (1.0 + pow(vl[i] / 40.0, 2.0)) + p.roll_soft * soft[i] * planing + 1.8 * dig[i]
 		if harm:
-			crr += harm.drag(i, soft[i])
+			crr += harm.drag(i, soft[i]) + 0.09 * (1.0 - harm.bearing[i])
 		var roll := fz[i] * crr * clampf(vl[i] / 0.5, -1.0, 1.0)
 		if fz[i] > 0.0:      # pushing the water of a puddle aside, until the wheel planes over it
 			roll += surfaces[i].pool * signf(vl[i]) * minf(3.0 * vl[i] * vl[i], 1300.0)
@@ -881,7 +898,7 @@ func _stand(near: PackedFloat64Array) -> void:
 		if steep < 0.35:
 			continue
 		var r := basis * _hub_local(i)
-		var axle := basis.x.rotated(up, -rack) if i < 2 else basis.x
+		var axle := basis.x.rotated(up, -rack) if i < 2 and not (harm and harm.is_loose(i)) else basis.x
 		var lean := n.dot(axle)
 		var deep := radius[i] * sqrt(maxf(1.0 - lean * lean, 0.0)) - flat - (pos + r - _plane_p[i]).dot(n) - sink[i]
 		if deep <= 0.0:

@@ -1,5 +1,5 @@
 extends SceneTree
-## What breaks, when, and what it does to the driving. One group: add  -- blows | drive | engine | levels | wear
+## What breaks, when, and what it does to the driving. One group: add  -- blows | drive | engine | levels | wear | motor | springs
 ##   godot --headless --path . --script res://tests/damage_tests.gd
 
 const DT := 1.0 / 120.0
@@ -7,7 +7,7 @@ var failures := 0
 
 
 func _init() -> void:
-	var groups := {"blows": _blows, "drive": _drive, "engine": _engine, "levels": _levels, "wear": _wear}
+	var groups := {"blows": _blows, "drive": _drive, "engine": _engine, "levels": _levels, "wear": _wear, "motor": _motor, "springs": _springs}
 	var asked := OS.get_cmdline_user_args()
 	for name in groups:
 		if asked.is_empty() or name in asked:
@@ -234,6 +234,86 @@ func _written(state: Dictionary) -> String:
 	var file := ConfigFile.new()
 	file.set_value("damage", "state", state)
 	return file.encode_to_text()
+
+
+func pulls(s: BuggySim, seconds := 6.0) -> float:
+	run(s, seconds, 1.0)
+	return s.speed()
+
+
+func _motor() -> void:
+	print("What else goes wrong with the engine")
+	var fresh := pulls(car())
+	var s := car()
+	s.harm.cyl[1] = 0.0
+	var three := pulls(s)
+	check(three < 0.95 * fresh and three > 0.6 * fresh, "on three cylinders: %.0f km/h instead of %.0f" % [three * 3.6, fresh * 3.6])
+	s = car()
+	s.harm.filter = 0.1
+	check(pulls(s) < 0.9 * fresh, "a clogged filter costs power")
+	s = car()
+	s.harm._snap_belt()
+	run(s, 150.0, 1.0)
+	check(s.harm.heat > Damage.HOT, "without the fan belt it overheats (%.0f degrees)" % s.harm.heat)
+	run(s, 60.0, 1.0)
+	check(s.harm.fires_dry() < 1.0, "and goes on until a valve burns")
+	s.harm.mend("engine")
+	check(s.harm.is_whole() and not s.harm.lost.has("belt"), "the engine job puts all of it right")
+	s = car()
+	s.p.boost_bar = 0.9
+	run(s, 4.0, 1.0)
+	var blown := s.boost
+	s.harm.turbine = 0.0
+	run(s, 4.0, 1.0)
+	check(blown > 0.3 and s.boost < 0.05, "a burnt turbo makes no boost")
+	s = car()
+	s.harm.damp = 1.0
+	check(s.harm.fires() == 0.5, "wet plugs: two cylinders")
+	run(s, 30.0, 0.3)
+	check(s.harm.fires() == 1.0 and s.harm.is_whole(), "they dry by themselves")
+
+
+func _springs() -> void:
+	print("What else goes wrong with the suspension")
+	var s := car()
+	run(s, 2.0)
+	var level := s.ext[1]
+	s.harm.coil[1] = 0.0
+	run(s, 3.0)
+	check(s.ext[1] < level - 0.03, "a broken spring lets its corner down by %.0f cm" % ((level - s.ext[1]) * 100.0))
+	s.harm.mount[1] = 0.0
+	run(s, 3.0)
+	check(s.ext[1] < s.p.bump_stop_length + 0.02 and s.pos.is_finite(), "a coil-over torn off leaves it on the bump stop")
+	s.roll_at(15)
+	run(s, 4.0, 0.3)
+	check(s.basis.y.y > 0.8 and s.speed() > 5.0, "it can be driven like that")
+	s = car()
+	s.harm.rod[1] = 0.0
+	s.roll_at(10)
+	for i in 240:
+		s.step(DT, 0.3, 0.0, 0.25)
+	var half := absf(s.yaw_rate)
+	var both := car()
+	both.roll_at(10)
+	for i in 240:
+		both.step(DT, 0.3, 0.0, 0.25)
+	check(half < 0.95 * absf(both.yaw_rate) and half > 0.05, "with one tie rod broken it still turns, but worse (%.2f and %.2f rad/s)" % [half, absf(both.yaw_rate)])
+	s = car()
+	s.harm.bearing[2] = 0.3
+	s.roll_at(20)
+	var far := 0.0
+	while far < 20000.0 and s.harm.foot[2] == Damage.WHOLE:
+		run(s, 1.0, 0.5)
+		far += s.speed()
+	check(far > 500.0 and far < 20000.0, "a dry hub loses its wheel after %.1f km" % (far / 1000.0))
+	check(s.harm.report().any(func(q): return q[2] == 2), "and it is on the sheet")
+	s.harm.mend_all()
+	check(s.harm.is_whole(), "repaired")
+	s = car()
+	for n in 12:
+		s.place(0, 0, 0, 7.0)
+		run(s, 2.0)
+	check(s.harm.coil.has(0.0) or s.harm.mount.has(0.0), "a dozen drops from 7 m break a spring or its mount")
 
 
 func _levels() -> void:
