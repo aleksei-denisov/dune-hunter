@@ -10,6 +10,7 @@ const TO := 2.36
 const PIX := 512
 
 var sim: BuggySim
+var black_paint: Material      # the paint shader of the buggy
 var _needles: Array[Node3D] = []
 var _shown: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var _face: Faces
@@ -104,6 +105,42 @@ func _init(car: BuggySim) -> void:
 		lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_lamps.append(m)
 		add_child(lamp)
+
+
+## The navigator, clamped to the grab bar and turned to the driver. pic = what its screen shows.
+func mount(pic: Texture2D) -> void:
+	var node := Node3D.new()
+	node.transform = Transform3D((Basis(Vector3.UP, -0.50) * Basis(Vector3.RIGHT, -0.12)).scaled(Vector3.ONE * 1.12), Vector3(0.175, 0.738, -0.548))
+	add_child(node)
+	var k := Parts.new()
+	k.use(Color("17181a"), 0.6, 0.0)
+	k.box(Vector3(0.164, 0.122, 0.018), Vector3.ZERO, 0.007)
+	k.use(Color("232427"), 0.8, 0.0)
+	for x: float in [-1.0, 1.0]:                # rubber corners
+		for y: float in [-1.0, 1.0]:
+			k.box(Vector3(0.026, 0.024, 0.023), Vector3(x * 0.072, y * 0.052, 0), 0.006)
+	k.use(Color("2c2d30"), 0.5, 0.6)
+	k.rod(Vector3(0, -0.02, -0.008), Vector3(0, -0.02, -0.030), 0.013, 16)
+	k.rod(Vector3(0, -0.02, -0.026), Vector3(0.004, -0.062, -0.014), 0.008, 12)
+	k.box(Vector3(0.030, 0.034, 0.034), Vector3(0.004, -0.071, -0.012), 0.006, Basis(Vector3.UP, 0.50))
+	for i in 3:                                  # keys under the screen
+		k.box(Vector3(0.016, 0.0045, 0.004), Vector3((i - 1) * 0.030, -0.0555, 0.009), 0.0015)
+	k.node(node, black_paint)
+	var glass := MeshInstance3D.new()
+	var q := QuadMesh.new()
+	q.size = Vector2(0.140, 0.105)
+	glass.mesh = q
+	glass.position = Vector3(0, 0.003, 0.0095)
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.02, 0.02, 0.02)
+	m.roughness = 0.18
+	m.emission_enabled = true
+	m.emission_texture = pic
+	m.emission_energy_multiplier = 1.15
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	glass.material_override = m
+	glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.add_child(glass)
 
 
 static func _glow(c: Color, light: float) -> StandardMaterial3D:

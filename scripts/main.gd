@@ -12,7 +12,12 @@ var effects: SandEffects
 var trample: Trample
 var sound: BuggySound
 var hud: Hud
-var map: MiniMap
+var relief: Relief
+var trip := MapView.Trip.new()
+var navigator: Navigator
+var paper: BigMap
+var signs: WorldHud
+var proving: Proving
 var goggles := ColorRect.new()
 var camera: Camera3D
 var garage: Garage
@@ -34,13 +39,12 @@ var _look := Vector2.ZERO     # rad, the player looks around in the cabin: right
 var _dragging := false
 var _level := Quaternion.IDENTITY   # the head keeps level a moment longer than the car
 var _was_inside := false
-var _cabin_hud := false       # H in the cabin brings the drawn instruments back
 # self-check: DH_SHOT=file.png DH_TIME=8 DH_CAM=0 DH_AT=x,z drives by itself and saves a picture
 var _shot := OS.get_environment("DH_SHOT")
 # DH_REGION=0..5 starts in that country, DH_ROAD=kind,region on the nearest road there (1 dirt, 2 asphalt; region -1 = any; a third
-# number starts that many metres before the end of the road), DH_MAP=0..2 sets the map
+# number starts that many metres before the end of the road), DH_MAP=1 unfolds the paper map, DH_GOAL=x,z sets a goal (m from the start)
 # DH_LOOK=right,up (rad) turns the head in the cabin, DH_DUST=0..1 starts dirty
-# DH_GARAGE=tab opens the setup window and saves it as file.png.garage.png
+# DH_GARAGE=tab,test opens the setup screen, DH_SET=key:value,... changes something there
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
 var _time := 0.0
 var _frames := 0
@@ -55,11 +59,14 @@ func _ready() -> void:
 	store.load_current(sim.p)
 	sim.rebuild()
 	garage = Garage.new(sim, store)
-	garage.window_input.connect(_keys)
-	add_child(garage)
+	garage.done.connect(_toggle_garage)
 	add_child(Look.new())
 	terrain = Terrain.new(field)
 	add_child(terrain)
+	relief = Relief.new(field)
+	proving = Proving.new(terrain._material)
+	add_child(proving)
+	garage.proving = proving
 	view = BuggyView.new(sim)
 	add_child(view)
 	trample = Trample.new(sim)
@@ -83,13 +90,17 @@ func _ready() -> void:
 	goggles.material = lens
 	goggles.hide()
 	layer.add_child(goggles)
-	hud = Hud.new(sim)
+	navigator = Navigator.new(relief, trip, sim)
+	add_child(navigator)
+	view.gauges.mount(navigator.get_texture())
+	signs = WorldHud.new(sim, trip)
+	add_child(signs)
+	hud = Hud.new(sim, navigator.get_texture())
 	layer.add_child(hud)
-	map = MiniMap.new(field, sim)
-	layer.add_child(map)
-	if OS.get_environment("DH_GARAGE") != "":
-		garage.show()
-		garage.find_children("*", "TabContainer", true, false)[0].current_tab = int(OS.get_environment("DH_GARAGE"))
+	paper = BigMap.new(relief, trip, sim)
+	paper.carried.connect(_carry)
+	layer.add_child(paper)
+	layer.add_child(garage)
 	cam_mode = int(OS.get_environment("DH_CAM"))
 	var at := OS.get_environment("DH_AT").split_floats(",")
 	if at.size() == 2:
@@ -104,7 +115,20 @@ func _ready() -> void:
 	else:
 		_start_on_road()
 	if OS.get_environment("DH_MAP") != "":
-		map.mode = int(OS.get_environment("DH_MAP"))
+		paper.toggle()
+	if OS.get_environment("DH_GOAL") != "":
+		var g := OS.get_environment("DH_GOAL").split_floats(",")
+		trip.goal = Vector2(sim.world_x() + g[0], sim.world_z() + g[1])
+	if OS.get_environment("DH_GARAGE") != "":
+		var want := OS.get_environment("DH_GARAGE").split(",")
+		_toggle_garage()
+		garage._tabs.current_tab = int(want[0])
+		for c in OS.get_environment("DH_SET").split(",", false):
+			sim.p.set(c.get_slice(":", 0), float(c.get_slice(":", 1)))
+			garage._changed(c.get_slice(":", 0))
+		garage.refresh()
+		if want.size() > 1:
+			garage._run_test(want[1])
 
 
 ## The nearest road to the middle of the world.
@@ -116,6 +140,20 @@ func _start_on_road(kind := RoadNet.ASPHALT, region := -1, before_end := 0.0) ->
 	_road = RoadDriver.new(field, found[0], found[0].length - before_end if before_end > 0.0 else found[1])
 	var at := _road.point()
 	_place(at.x, at.y, _road.heading())
+
+
+## To the goal set on the map.
+func _carry(at: Vector2) -> void:
+	if at == Vector2.INF:
+		return
+	paper.toggle()
+	trip.goal = Vector2.INF
+	_spawn(at.x, at.y)
+
+
+## The setup screen or the paper map is open: the game waits.
+func waiting() -> bool:
+	return garage.visible or paper.visible
 
 
 func _next_region() -> void:
@@ -146,7 +184,10 @@ func _place(x: float, z: float, heading: float) -> void:
 
 
 func _physics_process(dt: float) -> void:
-	if terrain.ready_ratio() == 0.0:
+	if garage.visible:
+		proving.step(dt)
+		return
+	if terrain.ready_ratio() == 0.0 or paper.visible:
 		return
 	var gas := 0.0
 	var stop := 0.0
@@ -215,6 +256,12 @@ func _rebase(dx: float, dz: float) -> void:
 
 func _process(dt: float) -> void:
 	_time += dt
+	if garage.visible:
+		proving.frame(dt, camera, Vector2(Garage.PANEL / garage.size.x, Garage.LOW / garage.size.y))
+		sound.update(proving.now.sim, dt)
+		terrain.update(sim.world_x(), sim.world_z())
+		await _picture(dt)
+		return
 	view.draw(Engine.get_physics_interpolation_fraction())
 	view.live(dt)
 	terrain.update(sim.world_x(), sim.world_z())
@@ -222,12 +269,26 @@ func _process(dt: float) -> void:
 	_bend_grass(dt)
 	sound.update(sim, dt)
 	_camera(dt)
-	hud.clean = cam_mode == 2 and not _cabin_hud
+	hud.clean = cam_mode == 2
+	hud.busy = paper.visible
 	hud.dirty = cam_mode == 2 and maxf(view.driver.goggles, view.driver.clods) > 0.5
-	hud.camera_name = CAMERAS[cam_mode]
 	hud.enter(WorldField.NAMES[field.region_at(sim.world_x(), sim.world_z())])
 	hud.update(dt)
-	map.update()
+	var here := Vector2(sim.world_x(), sim.world_z())
+	trip.note(here)
+	signs.live(dt, camera, view.position, cam_mode != 2 and not paper.visible, 1.0 if cam_mode == 0 else 1.75, field)
+	navigator.face.country = hud.region
+	navigator.live(dt)
+	paper.update(dt)
+	if paper.visible:
+		relief.update(paper.sheet.middle, paper.sheet.size.length() * 0.5 * paper.sheet.metres, 5)
+	else:
+		relief.update(here, 4000.0, 1)
+	await _picture(dt)
+
+
+## For the self-check: counts frames and saves the picture.
+func _picture(dt: float) -> void:
 	if _time > 4.0:
 		_frames += 1
 		_worst = maxf(_worst, dt)
@@ -237,8 +298,6 @@ func _process(dt: float) -> void:
 		_shot = ""
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(path)
-		if garage.visible:
-			garage.get_texture().get_image().save_png(path + ".garage.png")
 		print("SHOT %s  %.0f m, %.0f km/h, fps %.0f, worst frame %.0f ms, tiles %d (%.0f%% ready), coarse ground under the wheels in %d frames of %d" % [path, hud.distance, sim.vx * 3.6,
 				_frames / maxf(_time - 4.0, 0.01), _worst * 1000.0, terrain._tiles.size(), terrain.ready_ratio() * 100.0, _coarse, _frames])
 		get_tree().quit()
@@ -359,35 +418,46 @@ func _key(k: Key) -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	_drag(event)
+	if not waiting():
+		_drag(event)
 	_keys(event)
 
 
 func _toggle_garage() -> void:
 	if garage.visible:
-		garage.hide()
+		garage.shut(camera)
+		for n in [terrain, effects, signs, hud]:
+			n.visible = true
+		view.snap()
+		camera.set_perspective(58.0, 0.1, 7000.0)
+		_camera(1.0)
 		return
-	garage.refresh()
-	# beside the game if the screen has room, so both can be seen
-	var main_window := get_window()
-	var screen := DisplayServer.screen_get_usable_rect(main_window.current_screen)
-	garage.size.y = mini(760, screen.size.y - 60)
-	var x := main_window.position.x + main_window.size.x + 8
-	garage.position = Vector2i(clampi(x, screen.position.x, maxi(screen.end.x - garage.size.x, screen.position.x)),
-			clampi(main_window.position.y, screen.position.y + 30, maxi(screen.end.y - garage.size.y, screen.position.y + 30)))
-	garage.show()
+	_let_go()
+	paper.hide()
+	view.driver.from_inside(false)
+	_was_inside = false
+	goggles.hide()
+	for n in [terrain, effects, signs, hud]:
+		n.visible = false
+	garage.open(view)
 
 
 func _toggle_diff(i: int) -> void:
 	sim.diff_on[i] = not sim.diff_on[i]
+	if garage.visible:
+		garage._changed()
+	hud.say("%s дифференциал: %s" % [["Передний", "Межосевой", "Задний"][i], "блокировка включена" if sim.diff_on[i] else "открыт"])
 
 
-## Also gets the keys pressed while the setup window is in front.
 func _keys(event: InputEvent) -> void:
+	if garage.visible and garage.keys_pressed(event):
+		return
+	if waiting() and not _still_works(event):
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
 			KEY_R: _place(sim.world_x(), sim.world_z(), sim.heading())
-			KEY_C: cam_mode = (cam_mode + 1) % CAMERAS.size()
+			KEY_C: _next_camera()
 			KEY_M: _toggle_gearbox()
 			KEY_E: sim.shift_up()
 			KEY_Q: sim.shift_down()
@@ -398,27 +468,36 @@ func _keys(event: InputEvent) -> void:
 			KEY_4:
 				sim.p.drivetrain = "AWD" if sim.p.drivetrain == "RWD" else "RWD"
 				garage.touch()
+				hud.say("Привод: " + Garage.DRIVES[sim.p.drivetrain].to_lower())
 			KEY_G:
 				sim.p.real_steering = not sim.p.real_steering
 				garage.touch()
-			KEY_T: sim.tc = not sim.tc
-			KEY_B: sim.abs_on = not sim.abs_on
-			KEY_H:
-				if cam_mode == 2:
-					_cabin_hud = not _cabin_hud
-				else:
-					hud.telemetry = not hud.telemetry
+				hud.say("Руль: реализм" if sim.p.real_steering else "Руль: с помощником")
+			KEY_T:
+				sim.tc = not sim.tc
+				hud.say("Антипробуксовка включена" if sim.tc else "Антипробуксовка выключена")
+			KEY_B:
+				sim.abs_on = not sim.abs_on
+				hud.say("ABS включена" if sim.abs_on else "ABS выключена")
+			KEY_H: hud.telemetry = not hud.telemetry
+			KEY_K: hud.small_map = not hud.small_map
 			KEY_V: sound.muted = not sound.muted
 			KEY_N: _next_region()
-			KEY_L: map.next_mode()
+			KEY_L: _toggle_map()
+			KEY_ESCAPE:
+				if garage.visible:
+					_toggle_garage()
+				elif paper.visible:
+					_toggle_map()
 			KEY_F: view.driver.wipe()
 			KEY_F1: hud.help = 0.0 if hud.help > 0.0 else 3600.0
 	elif event is InputEventJoypadButton and event.pressed:
 		match event.button_index:
-			JOY_BUTTON_Y: cam_mode = (cam_mode + 1) % CAMERAS.size()
+			JOY_BUTTON_Y: _next_camera()
 			JOY_BUTTON_RIGHT_STICK: view.driver.wipe()
 			JOY_BUTTON_B: _place(sim.world_x(), sim.world_z(), sim.heading())
 			JOY_BUTTON_BACK: _toggle_garage()
+			JOY_BUTTON_DPAD_DOWN: _toggle_map()
 			JOY_BUTTON_DPAD_LEFT: _toggle_diff(0)
 			JOY_BUTTON_DPAD_UP: _toggle_diff(1)
 			JOY_BUTTON_DPAD_RIGHT: _toggle_diff(2)
@@ -427,7 +506,31 @@ func _keys(event: InputEvent) -> void:
 			JOY_BUTTON_LEFT_SHOULDER: sim.shift_down()
 
 
+## Keys that also work while the game waits.
+func _still_works(event: InputEvent) -> bool:
+	if event is InputEventKey:
+		return event.physical_keycode in ([KEY_TAB, KEY_ESCAPE, KEY_1, KEY_2, KEY_3, KEY_V] if garage.visible else [KEY_TAB, KEY_ESCAPE, KEY_L, KEY_V])
+	if event is InputEventJoypadButton:
+		return event.button_index == JOY_BUTTON_BACK or (paper.visible and event.button_index == JOY_BUTTON_DPAD_DOWN)
+	return false
+
+
+func _next_camera() -> void:
+	cam_mode = (cam_mode + 1) % CAMERAS.size()
+	hud.say("Камера " + CAMERAS[cam_mode])
+
+
+func _toggle_map() -> void:
+	_let_go()
+	paper.toggle()
+
+
 func _toggle_gearbox() -> void:
 	sim.manual_gears = not sim.manual_gears
 	if not sim.manual_gears and sim.gear == 0:
 		sim.gear = 1
+	hud.say("Коробка: ручная, E и Q" if sim.manual_gears else "Коробка: автомат")
+
+
+func _exit_tree() -> void:
+	relief.finish()

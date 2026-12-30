@@ -11,7 +11,7 @@ for g in field roads surfaces highway tour tiles climb summit1 summit2 summit3; 
 	"$GODOT" --headless --path . --script res://tests/world_tests.gd -- $g > "$out/world_$g" 2>&1 &
 	pids="$pids $!"
 done
-for g in steer diffs engine live fuzz; do
+for g in steer diffs engine live fuzz bench; do
 	"$GODOT" --headless --path . --script res://tests/setup_tests.gd -- $g > "$out/setup_$g" 2>&1 &
 	pids="$pids $!"
 done

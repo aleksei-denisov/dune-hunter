@@ -513,13 +513,19 @@ static func _over(out: Surface, s: Surface, w: float) -> void:
 	out.crack = crack
 
 
-## Colour on the map. `pixel` = metres per pixel, so roads stay visible.
-func map_color(x: float, z: float, pixel: float) -> Color:
-	var w := regions(x, z)
+## The country alone, without roads. w = regions(x, z).
+func map_ground(x: float, z: float, w: PackedFloat64Array) -> Color:
 	var c := Color(0, 0, 0)
 	for i in 6:
 		c += MAP_COLORS[i] * w[i]
 	c = c.lerp(Color("cfc4a8"), river(x, z) * 0.45 * (1.0 - w[DUNES]) * (1.0 - w[LAKE]))
+	c.a = 1.0
+	return c
+
+
+## Colour on the map. `pixel` = metres per pixel, so roads stay visible.
+func map_color(x: float, z: float, pixel: float) -> Color:
+	var c := map_ground(x, z, regions(x, z))
 	var r := roads(x, z)
 	var kind := NO_ROAD
 	for i in r.edges.size():

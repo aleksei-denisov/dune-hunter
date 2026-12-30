@@ -7,7 +7,7 @@ var failures := 0
 
 
 func _init() -> void:
-	var groups := {"steer": _steer, "diffs": _diffs, "engine": _engine, "live": _live, "fuzz": _fuzz}
+	var groups := {"steer": _steer, "diffs": _diffs, "engine": _engine, "live": _live, "fuzz": _fuzz, "bench": _bench}
 	var asked := OS.get_cmdline_user_args()
 	for name in groups:
 		if asked.is_empty() or name in asked:
@@ -298,6 +298,34 @@ func _live() -> void:
 				c.place(c.world_x(), c.world_z(), 1.0)
 		var d := Vector2(c.world_x() - at.x, c.world_z() - at.y).length()
 		check(c.pos.is_finite() and d > 100, "%s: %.0f m over dunes in 20 s, %d flips" % [name, d, flips])
+
+
+## The test track has to tell setups apart the way a real one does.
+func _bench() -> void:
+	print("Test track of the setup screen")
+	var tried := {"factory": {}, "stiff": {"spring_front": 20000.0, "spring_rear": 24000.0}, "heavy": {"mass": 1400.0}, "weak brakes": {"brake_force": 4500.0}, "strong": {"max_torque": 330.0, "max_power_hp": 260.0}, "long travel": {"travel_front": 0.75, "travel_rear": 0.84}}
+	var out := {}
+	for n in tried:
+		var p := params()
+		for k in tried[n]:
+			p.set(k, tried[n][k])
+		out[n] = {}
+		for k in Bench.KINDS:
+			out[n].merge(Bench.measure(k, p))
+	var f: Dictionary = out["factory"]
+	check(out["stiff"].roll < f.roll - 0.5, "stiffer springs lean less: %.1f against %.1f degrees" % [out["stiff"].roll, f.roll])
+	check(out["heavy"].to60 > f.to60 + 0.3 and out["heavy"].stop > f.stop, "a heavy one is slower: %.1f against %.1f s" % [out["heavy"].to60, f.to60])
+	check(out["weak brakes"].stop > f.stop * 1.2, "weak brakes need longer: %.1f against %.1f m" % [out["weak brakes"].stop, f.stop])
+	check(out["strong"].top > f.top + 10.0, "more power is faster: %.0f against %.0f km/h" % [out["strong"].top, f.top])
+	check(out["long travel"].spare > f.spare + 10.0, "more travel leaves more to spare: %.0f against %.0f %%" % [out["long travel"].spare, f.spare])
+	var again := Bench.measure("jump", params())
+	check(is_equal_approx(again.hit, f.hit) and is_equal_approx(again.spare, f.spare), "the same setup gives the same figures")
+	var run := Bench.Run.new("start", params())
+	run.sim.roll_at(f.top / 3.6 * 0.95)
+	run.sim.gear = run.sim.p.gears.size()
+	for i in 120 * 15:
+		run.step()
+	check(absf(run.sim.vx * 3.6 - f.top) < 10.0, "top speed %.0f km/h, driven %.0f" % [f.top, run.sim.vx * 3.6])
 
 
 ## Any combination the sliders allow has to stay finite, settle and drive.

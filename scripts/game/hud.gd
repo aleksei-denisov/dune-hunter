@@ -1,26 +1,45 @@
 class_name Hud
 extends Control
-## Speed, gear and revs, plus a live view of what every wheel is doing.
+## The little that lies on the glass: a round map in the corner, a word when something
+## changes, and for those who want it (H) what every wheel is doing. Speed, revs and gear
+## stand in the world, see world_hud.gd, and on the dash, see gauges.gd.
 
-const LOCKS := {"open": "открытый", "lsd": "LSD", "torsen": "торсен", "viscous": "вязкостная", "locked": "жёсткая"}
+const MAP := 176.0            # px, the round map
 
 var sim: BuggySim
-var telemetry := true
-var help := 12.0              # s the key list stays on screen
+var telemetry := false
+var small_map := true
+var busy := false             # the paper map covers everything
+var help := 0.0               # s the key list stays on screen
 var distance := 0.0
-var best_air := 0.0
-var camera_name := ""
 var region := ""
 var _region_show := 0.0
 var _font := ThemeDB.fallback_font
-var _air := 0.0
-var _air_show := 0.0
+var _hint := 10.0             # s the line for beginners stays
+var _word := ""
+var _word_show := 0.0
+var _round := TextureRect.new()
 
 
-func _init(car: BuggySim) -> void:
+func _init(car: BuggySim, map: Texture2D) -> void:
 	sim = car
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_round.texture = map
+	_round.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_round.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_round.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_round.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_round.offset_left = 26
+	_round.offset_right = 26 + MAP
+	_round.offset_top = -26 - MAP
+	_round.offset_bottom = -26
+	var m := ShaderMaterial.new()
+	m.shader = Shader.new()
+	m.shader.code = "shader_type canvas_item;\nvoid fragment() { vec2 p = vec2((UV.x - 0.5) * 0.655 + 0.5, UV.y * 0.873); vec4 c = texture(TEXTURE, p); float r = length(UV - 0.5) * 2.0; float w = fwidth(r); float a = 1.0 - smoothstep(1.0 - w * 1.5, 1.0, r); c.rgb = mix(c.rgb, vec3(0.93, 0.88, 0.78), smoothstep(0.965 - w, 0.965, r)); COLOR = vec4(c.rgb * (1.0 - 0.35 * smoothstep(0.6, 0.96, r)), a * mix(0.88, 0.95, smoothstep(0.9, 1.0, r))); }"
+	_round.material = m
+	_round.stretch_mode = TextureRect.STRETCH_SCALE
+	add_child(_round)
 
 
 var clean := false            # in the cabin the real gauges do the work
@@ -33,15 +52,18 @@ func enter(name_: String) -> void:
 		_region_show = 4.0
 
 
+## A word about something that was switched.
+func say(text: String) -> void:
+	_word = text
+	_word_show = 2.2
+
+
 func update(dt: float) -> void:
 	_region_show = maxf(_region_show - dt, 0.0)
+	_hint = maxf(_hint - dt, 0.0)
+	_word_show = maxf(_word_show - dt, 0.0)
+	_round.visible = small_map and not clean and not busy
 	help = maxf(help - dt, 0.0)
-	if sim.air_time > 0.25:
-		_air = sim.air_time
-		_air_show = 2.0
-		best_air = maxf(best_air, _air)
-	else:
-		_air_show = maxf(_air_show - dt, 0.0)
 	queue_redraw()
 
 
@@ -51,72 +73,25 @@ func _text(at: Vector2, s: String, size_px := 16, c := Color.WHITE, align := HOR
 
 
 func _draw() -> void:
+	if busy:
+		return
 	var w := size.x
 	var h := size.y
-	if not clean:
-		_instruments(w, h)
-	_messages(w, h)
-
-
-func _instruments(w: float, h: float) -> void:
-	# speed, gear, revs
-	_text(Vector2(w - 250, h - 62), "%d" % roundi(absf(sim.vx) * 3.6), 64, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT, 130)
-	_text(Vector2(w - 112, h - 62), "км/ч", 18)
-	_text(Vector2(w - 60, h - 62), sim.gear_label(), 44, Color("ffd24a"))
-	var rev := clampf(sim.rpm / sim.p.redline, 0.0, 1.0)
-	draw_rect(Rect2(w - 250, h - 46, 222, 14), Color(0, 0, 0, 0.45))
-	draw_rect(Rect2(w - 250, h - 46, 222 * rev, 14), Color("ff4a30") if rev > 0.92 else Color("ffd24a"))
-	if sim.p.boost_bar > 0.0:
-		_text(Vector2(w - 330, h - 52), "%.1f бар" % sim.boost, 14, Color("8fd0ff"), HORIZONTAL_ALIGNMENT_LEFT)
-	_diffs(Vector2(w - 330, h - 172))
-	_steering(Vector2(w * 0.5, h - 30))
-	var flags := "%s   TC %s   ABS %s   %s" % [sim.p.drivetrain, "вкл" if sim.tc else "выкл", "вкл" if sim.abs_on else "выкл", "РУЧНАЯ" if sim.manual_gears else "АВТОМАТ"]
-	_text(Vector2(w - 330, h - 14), flags, 14, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 302)
-
-
-func _messages(w: float, h: float) -> void:
 	if _region_show > 0.0:
-		_text(Vector2(0, 160), region, 30, Color(1, 1, 1, minf(_region_show, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
-	if _air_show > 0.0:
-		_text(Vector2(0, 110), "ПРЫЖОК %.1f с" % _air, 34, Color(1, 0.9, 0.5, minf(_air_show, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
+		var a := minf(_region_show, 1.0) * (1.0 - smoothstep(3.4, 4.0, _region_show))
+		_text(Vector2(0, 92), region.to_upper(), 26, Color(1, 0.96, 0.88, a), HORIZONTAL_ALIGNMENT_CENTER, w)
 	if sim.basis.y.y < 0.3 and sim.speed() < 2.0:
-		_text(Vector2(0, h * 0.4), "R — поставить на колёса", 28, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, w)
+		_text(Vector2(0, h * 0.4), "R — поставить на колёса", 26, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, w)
 	if dirty:
 		_text(Vector2(0, h - 60), "F — протереть визор", 20, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_CENTER, w)
-	_text(Vector2(20, 30), "Проехали %.2f км   Лучший прыжок %.1f с   Камера: %s   F1 — управление" % [distance / 1000.0, best_air, camera_name], 15)
-	if telemetry and not clean:
-		_wheels(Vector2(24, h - 236))
+	if _word_show > 0.0:
+		_text(Vector2(0, h - 30), _word, 19, Color(1, 1, 1, minf(_word_show * 1.5, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
+	elif _hint > 0.0 and help <= 0.0:
+		_text(Vector2(0, h - 30), "F1 — все клавиши     Tab — настройка багги     L — карта     C — камера", 17, Color(1, 1, 1, 0.9 * minf(_hint, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
+	if telemetry:
+		_wheels(Vector2(w - 260, 24))
 	if help > 0.0:
 		_help(minf(help, 1.0))
-
-
-## Lock state of the three differentials: lit = working, hollow = switched off.
-func _diffs(at: Vector2) -> void:
-	var p := sim.p
-	var df := p.drive_front_share()
-	var rows := [["1 перед", p.front_diff, df > 0.0], ["2 центр", p.center_diff, df > 0.0 and df < 1.0], ["3 зад", p.rear_diff, df < 1.0]]
-	for i in 3:
-		var kind: String = rows[i][1]
-		var used: bool = rows[i][2]
-		var on: bool = sim.diff_on[i] and used and kind != "open"
-		var c := at + Vector2(12 + i * 104, 0)
-		var col := Color("ff9a2a") if on else Color(1, 1, 1, 0.45)
-		if on:
-			draw_circle(c, 7, col)
-		else:
-			draw_arc(c, 6, 0, TAU, 20, col, 2.0)
-		_text(c + Vector2(13, 5), rows[i][0], 14, Color(1, 1, 1, 0.95 if used else 0.45))
-		var word: String = "нет привода" if not used else (LOCKS[kind] if sim.diff_on[i] or kind == "open" else "выкл")
-		_text(c + Vector2(-6, 25), word, 13, col)
-
-
-## Where the front wheels point; the mark shows full lock.
-func _steering(c: Vector2) -> void:
-	var a := sim.steer / sim.p.max_steer
-	draw_rect(Rect2(c.x - 100, c.y - 4, 200, 8), Color(0, 0, 0, 0.45))
-	draw_rect(Rect2(c.x + minf(a, 0) * 100, c.y - 4, absf(a) * 100, 8), Color("ffd24a"))
-	draw_rect(Rect2(c.x - 1, c.y - 8, 2, 16), Color.WHITE)
-	_text(c + Vector2(-100, -14), "руль %d°  %s" % [roundi(rad_to_deg(sim.steer)), "реализм" if sim.p.real_steering else "помощник"], 13, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_CENTER, 200)
 
 
 ## Four wheels from above: bar = suspension travel used, circle = load,
@@ -151,8 +126,8 @@ func _wheels(at: Vector2) -> void:
 
 
 func _help(a: float) -> void:
-	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера", "В кабине: зажать мышь — осмотреться,", "      F — протереть визор, H — все датчики",
-			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — карта: ближняя, дальняя, выкл", "N — следующая местность", "Геймпад: RT / LT, левый стик, A — ручник"]
-	draw_rect(Rect2(20, 48, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
+	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера", "В кабине: зажать мышь — осмотреться,", "      F — протереть визор",
+			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — бумажная карта, щелчок ставит цель", "K — круглая карта в углу", "N — следующая местность", "Геймпад: RT / LT, левый стик, A — ручник,", "      Back — настройка, крестовина вниз — карта"]
+	draw_rect(Rect2(20, 28, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
 	for i in lines.size():
-		_text(Vector2(32, 70 + i * 22), lines[i], 15, Color(1, 1, 1, a))
+		_text(Vector2(32, 50 + i * 22), lines[i], 15, Color(1, 1, 1, a))

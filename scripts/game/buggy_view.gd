@@ -298,6 +298,7 @@ func _cockpit() -> void:
 	k.use(BLACK, 0.7, 0.1)
 	k.box(Vector3(0.72, 0.17, 0.05), Vector3(0, 0.50, -0.72), 0.02, Basis(Vector3.RIGHT, -0.25))
 	gauges = Gauges.new(sim)
+	gauges.black_paint = _mat
 	root.add_child(gauges)
 	for i in 4:
 		var at: Vector3 = Gauges.AT[i]

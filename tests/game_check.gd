@@ -86,22 +86,48 @@ func _run() -> void:
 	await tap(KEY_G)
 	await tap(KEY_TAB)
 	var garage: Garage = main.garage
-	check(garage.visible, "Tab opens the setup window")
+	check(garage.visible and main.waiting() and main.view.sim == garage.proving.now.sim, "Tab opens the setup screen, the buggy is on the test track")
+	var stood := Vector2(sim.world_x(), sim.world_z())
+	guard = 0
+	while garage.measuring() and guard < 6000:
+		await process_frame
+		guard += 1
+	check(garage.figures.size() == Bench.ROWS.size() + 1 and garage.figures == garage.figures_was, "figures of the setup are worked out")
 	var sliders := garage.find_children("*", "HSlider", true, false)
 	sliders[0].value = 0.5
 	check(absf(sim.p.clearance - 0.5) < 0.001, "clearance slider reaches the buggy")
+	check(garage.proving.kind == "jump" and garage.proving.was != null, "the test that shows it starts, next to the setup before")
+	await wait(10)
+	guard = 0
+	while garage.measuring() and guard < 6000:
+		await process_frame
+		guard += 1
+	check(garage.figures.tip < garage.figures_was.tip - 1.0, "the figures tell: tips over at %.0f degrees instead of %.0f" % [garage.figures.tip, garage.figures_was.tip])
+	for k in Bench.KINDS:
+		garage._pinned = k
+		garage._run_test(k)
+		await wait(100)
+		check(garage.proving.trace["now"].size() > 60 and garage.proving.trace["was"].size() > 60 and main.view.position.is_finite(), "test on the screen: %s" % k)
+	garage._pinned = ""
+	await tap(KEY_DOWN)
+	await tap(KEY_DOWN)
+	var had: float = sim.p.travel_front
+	await tap(KEY_RIGHT)
+	check(sim.p.travel_front > had, "arrow keys pick and change a setting")
+	garage.back()
+	check(not garage.is_changed() and garage.proving.was == null and absf(sliders[0].value - garage.before.clearance) < 0.001, "everything can be taken back")
+	check(Vector2(sim.world_x(), sim.world_z()).distance_to(stood) < 0.001, "the game waits meanwhile")
 	check(sliders.size() == Garage.keys().size() - 6 + 6, "%d sliders" % sliders.size())
 	garage._gear_count(1)
 	check(sim.p.gears.size() == 5, "a gear is added")
-	garage._setups.select(1)
-	garage._load_setup()
+	garage.load_setup("Дрифт")
 	check(sim.p.rear_diff == "locked" and sim.p.gears.size() == 4 and absf(sliders[0].value - 0.32) < 0.001, "a ready-made setup is applied and shown")
 	await wait(60)
 	check(FileAccess.file_exists("user://test_game_setups.json"), "and kept for the next start")
-	garage._setups.select(0)
-	garage._load_setup()
+	garage.load_setup("Заводская")
 	await tap(KEY_TAB)
-	check(not garage.visible, "Tab closes it")
+	check(not garage.visible and main.view.sim == sim and main.terrain.visible, "Tab closes it, the buggy is back in the game")
+	check(main.signs._quad.visible and not main.hud.clean, "speed and gear stand beside the buggy")
 	await tap(KEY_T)
 	check(sim.tc, "T switches traction control")
 	await tap(KEY_M)
@@ -166,12 +192,30 @@ func _run() -> void:
 	await tap(KEY_N)
 	await wait(30)
 	check(main.field.region_at(sim.world_x(), sim.world_z()) == (country + 1) % 6, "N goes to the next kind of country: %s" % main.hud.region)
+	check(main.trip.way.size() > 50 and main.trip.metres > 500.0, "the way driven is kept, %.1f km" % (main.trip.metres / 1000.0))
 	await tap(KEY_L)
+	check(main.paper.visible and main.waiting(), "L unfolds the map")
 	guard = 0
-	while main.map._span != MiniMap.SPANS[2] and guard < 3000:
+	while main.relief.busy() and guard < 6000:
 		guard += 1
 		await process_frame
-	check(main.map.mode == 2 and main.map._span == MiniMap.SPANS[2], "L shows the far map")
+	check(main.relief._pics.size() > 40 and main.relief.roads.size() > 5, "the map is painted: %d sheets, %d roads" % [main.relief._pics.size(), main.relief.roads.size()])
+	var spot: Vector2 = main.paper.sheet.size * Vector2(0.7, 0.3)
+	var there: Vector2 = main.paper.sheet.at_world(spot)
+	check(main.paper.sheet.at_screen(there).distance_to(spot) < 0.1, "map and world agree")
+	for down in [true, false]:
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = down
+		click.position = spot + main.paper.sheet.position
+		main.paper._gui_input(click)
+	check(main.trip.goal.distance_to(there) < 1.0, "a click sets the goal")
+	await tap(KEY_L)
+	check(not main.paper.visible and main.signs._beam.visible, "a light marks it in the world")
+	await tap(KEY_L)
+	main.paper.carried.emit(main.trip.goal)
+	await wait(5)
+	check(not main.paper.visible and Vector2(sim.world_x(), sim.world_z()).distance_to(there) < 400.0 and not main.trip.has_goal(), "and the buggy can be put there")
 	check(Vector2(sim.world_x(), sim.world_z()).distance_to(last) > 100, "N jumps to another place")
 	main.queue_free()
 	# --fixed-fps runs faster than the clock, the audio thread does not:
