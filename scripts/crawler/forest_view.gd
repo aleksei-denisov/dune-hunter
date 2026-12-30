@@ -287,7 +287,7 @@ func _seed(k: Vector2i, out: Array) -> void:
 	var data := PackedFloat32Array()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(k)
-	for i in 230:
+	for i in 380:
 		var x := (k.x + rng.randf()) * PATCH
 		var z := (k.y + rng.randf()) * PATCH
 		var s := rng.randf_range(0.22, 0.62)

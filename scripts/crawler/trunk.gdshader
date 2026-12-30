@@ -19,7 +19,7 @@ void fragment() {
 	float f = texture(grain, vec2(a * 9.0, obj.y * 0.35)).r;
 	vec3 col = vec3(0.085, 0.062, 0.045) * (0.45 + 1.1 * f);
 	if (birch > 0.5) {
-		float dash = smoothstep(0.58, 0.66, texture(grain, vec2(a * 0.9, obj.y * 2.6)).r);
+		float dash = smoothstep(0.62, 0.68, texture(grain, vec2(a * 0.55, obj.y * 1.3)).r);
 		col = mix(vec3(0.36, 0.33, 0.28) * (0.7 + 0.5 * g), vec3(0.03, 0.024, 0.02), dash);
 	}
 	float cut = smoothstep(0.8, 0.95, abs(face.y));

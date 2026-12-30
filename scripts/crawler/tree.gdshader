@@ -41,7 +41,7 @@ void fragment() {
 		vec3 col = bark * (0.55 + 0.95 * g);
 		float moss = smoothstep(0.55, 0.75, texture(grain, q * 0.7).r + 0.25 - UV.y * 0.12);
 		if (white > 0.5) {
-			float dash = smoothstep(0.60, 0.68, texture(grain, vec2(q.x * 0.8, q.y * 3.2)).r);
+			float dash = smoothstep(0.63, 0.69, texture(grain, vec2(q.x * 0.35, q.y * 0.9)).r);
 			float old = smoothstep(1.6, 0.2, UV.y + 1.1 * (g - 0.5));
 			col = mix(vec3(0.44, 0.41, 0.36) * (0.8 + 0.4 * g), vec3(0.035, 0.028, 0.024), max(dash, old * 0.85));
 			col = mix(col, vec3(0.09, 0.065, 0.05), smoothstep(0.55, 0.9, own.g));

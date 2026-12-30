@@ -26,7 +26,7 @@ void fragment() {
 	float a = clamp((c.a - 0.4) / max(fwidth(c.a), 0.1) + 0.5, 0.0, 1.0);
 	float dist = length(VERTEX);
 	if (a < 0.4 || dist > 46.0 || gone > 0.8) { discard; }
-	ALBEDO = c.rgb * (0.35 + 0.65 * up) * (1.0 - 0.35 * wetness);
+	ALBEDO = c.rgb * 1.7 * (0.35 + 0.65 * up) * (1.0 - 0.35 * wetness);
 	ROUGHNESS = 0.9;
 	SPECULAR = 0.15;
 	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);

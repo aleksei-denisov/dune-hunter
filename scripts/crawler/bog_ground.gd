@@ -40,14 +40,15 @@ func _init(on: BogMap) -> void:
 	for t in ["t_soil:soil", "c_soil:soil_color", "t_mud:mud", "t_rock:rock"]:
 		skin.set_shader_parameter(t.get_slice(":", 0), load("res://assets/textures/%s.png" % t.get_slice(":", 1)))
 	_upload()
-	var mesh := _grid()
+	var whole := _grid(0)
+	var ring := _grid(QUADS / 4 - 2)        # the grid inside it covers the middle
 	for l in LEVELS:
 		var node := MeshInstance3D.new()
-		node.mesh = mesh
+		node.mesh = whole if l == 0 else ring
 		node.material_override = skin
 		node.set_instance_shader_parameter("gap", FINE * (1 << l))
 		node.custom_aabb = AABB(Vector3(-2000, -20, -2000), Vector3(4000, 160, 4000))
-		if l > 3:
+		if l > 1:
 			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(node)
 		_rings.append(node)
@@ -75,8 +76,6 @@ static func _picture(a: PackedFloat32Array, format: Image.Format, mips: bool) ->
 func _upload() -> void:
 	var top := PackedFloat32Array()
 	top.resize(map.bed.size())
-	var id := WorkerThreadPool.add_group_task(func(_b: int) -> void: pass, 1)
-	WorkerThreadPool.wait_for_group_task_completion(id)
 	for i in top.size():
 		top[i] = map.bed[i] + map.mud[i]
 	var high := _picture(top, Image.FORMAT_RF, false)
@@ -99,8 +98,9 @@ func _upload() -> void:
 	skin.set_shader_parameter("t_far", _far)
 
 
-## A flat square of QUADS x QUADS, corners at whole numbers.
-static func _grid() -> ArrayMesh:
+## A flat square of QUADS x QUADS, corners at whole numbers, `free` squares left out each way
+## from the middle.
+static func _grid(free: int) -> ArrayMesh:
 	var side := QUADS + 1
 	var v := PackedVector3Array()
 	v.resize(side * side)
@@ -110,6 +110,8 @@ static func _grid() -> ArrayMesh:
 			v[j * side + i] = Vector3(i - QUADS / 2, 0, j - QUADS / 2)
 	for j in QUADS:
 		for i in QUADS:
+			if maxi(absi(2 * i + 1 - QUADS), absi(2 * j + 1 - QUADS)) < 2 * free:
+				continue
 			var a := j * side + i
 			ix.append_array([a, a + 1, a + side, a + 1, a + side + 1, a + side])
 	var arrays := []
@@ -176,3 +178,13 @@ func _draw_ruts(near: Vector3) -> void:
 		_fine.update(_fine_img)
 	if far:
 		_far.update(_far_img)
+
+
+## All ruts are gone.
+func forget() -> void:
+	_shown.clear()
+	_middle = Vector2i(1 << 20, 0)
+	_fine_img.fill(Color.BLACK)
+	_far_img.fill(Color.BLACK)
+	_fine.update(_fine_img)
+	_far.update(_far_img)
