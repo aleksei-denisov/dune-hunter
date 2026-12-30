@@ -36,8 +36,13 @@ void vertex() {
 
 void fragment() {
 	vec3 a = abs(own_n);
-	vec2 q = a.x > a.y && a.x > a.z ? own.zy : (a.y > a.z ? own.xz : own.xy);
-	if (straight.w > 0.5) {
+	vec3 own_at = own;
+	if (straight.w > 1.5) {              // a hand: painted before its fingers move
+		own_at = straight.xyz;
+		a = vec3(straight.w < 2.5, straight.w > 2.5 && straight.w < 3.5, straight.w > 3.5);
+	}
+	vec2 q = a.x > a.y && a.x > a.z ? own_at.zy : (a.y > a.z ? own_at.xz : own_at.xy);
+	if (straight.w > 0.5 && straight.w < 1.5) {
 		q = vec2(atan(straight.x, straight.z) * 0.06, straight.y);
 	}
 	float coarse = texture(grain, q * 0.9).r;
@@ -81,8 +86,8 @@ void fragment() {
 			col *= mix(1.0, 0.72 + 0.50 * pore, seen);
 			// used: rubbed pale and smooth here, dark with sweat there
 			float worn = texture(grain, q * 3.7 + 0.55).r;
-			col = mix(col, col * 1.45 + 0.012, smoothstep(0.52, 0.72, worn) * 0.55);
-			col *= 1.0 - 0.30 * smoothstep(0.50, 0.30, worn);
+			col = mix(col, col * 1.45 + 0.012, smoothstep(0.50, 0.80, worn) * 0.28);
+			col *= 1.0 - 0.16 * smoothstep(0.50, 0.25, worn);
 			rough = clamp(rough - 0.16 * smoothstep(0.50, 0.75, worn) + 0.10 * (1.0 - pore), 0.3, 1.0);
 		}
 		vec3 push = a.x > a.y && a.x > a.z ? ez * g.x + ey * g.y : (a.y > a.z ? ex * g.x + ez * g.y : ex * g.x + ey * g.y);

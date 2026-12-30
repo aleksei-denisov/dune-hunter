@@ -23,7 +23,7 @@ class Slope extends Flat:
 
 
 func _init() -> void:
-	var groups := {"field": _field, "roads": _roads, "surfaces": _surfaces, "highway": _highway, "tour": _tour, "tiles": _tiles, "climb": _climb, "summit1": _summit.bind(1), "summit2": _summit.bind(2), "summit3": _summit.bind(3)}
+	var groups := {"field": _field, "roads": _roads, "surfaces": _surfaces, "highway": _highway, "tour": _tour, "tiles": _tiles, "climb": _climb, "gullies": _gullies, "summit1": _summit.bind(1), "summit2": _summit.bind(2), "summit3": _summit.bind(3)}
 	var asked := OS.get_cmdline_user_args()
 	for name in groups:
 		if asked.is_empty() or name in asked:
@@ -72,6 +72,43 @@ func climbs(kind: Surface, degrees: float, best: bool) -> bool:
 	for i in 480:
 		s.step(DT, 1, 0, 0)
 	return from - s.pos.z > 7.0 and s.vx > 1.5 and s.basis.y.y > 0.5
+
+
+func _gullies() -> void:
+	var f := WorldField.new()
+	var heart := f.find_region(WorldField.MOUNTAINS, 0, 0)
+	var slopes := 0
+	var cut := 0
+	var deep := 0.0
+	var down := 0.0
+	var crest := 0.0
+	var step := 0.0
+	for i in 4000:
+		var x := heart.x + (i % 63) * 13.0 - 400.0
+		var z := heart.y + (i / 63) * 13.0 - 400.0
+		var ridge := f._crest(x, z)
+		var g := f.gullies(x, z, ridge, 1.0)
+		deep = maxf(deep, g)
+		step = maxf(step, absf(f.gullies(x + 0.1, z, f._crest(x + 0.1, z), 1.0) - g))
+		var e := Vector2(f._crest(x + 5.0, z) - ridge, f._crest(x, z + 5.0) - ridge) / 5.0
+		if 520.0 * ridge * e.length() < 0.16:
+			crest = maxf(crest, g)
+		elif 520.0 * ridge * e.length() > 0.5:
+			slopes += 1
+			# across the slope it goes up and down, straight down it hardly changes
+			var way := e.normalized() * 4.0
+			var side := way.orthogonal()
+			var there := x + side.x
+			var over := z + side.y
+			cut += int(absf(f.gullies(there, over, f._crest(there, over), 1.0) - g) > 0.25)
+			there = x + way.x
+			over = z + way.y
+			down += absf(f.gullies(there, over, f._crest(there, over), 1.0) - g)
+	check(deep > 2.0 and deep < 4.0, "gullies up to %.1f m deep" % deep)
+	check(cut > slopes * 0.5, "a slope is full of them (%d of %d places)" % [cut, slopes])
+	check(down / slopes < 0.30, "they run straight down (%.2f m in 4 m)" % (down / slopes))
+	check(crest == 0.0, "none on the crests and in the valleys")
+	check(step < 0.12, "no steps in them (%.0f mm in 10 cm)" % (step * 1000.0))
 
 
 func _climb() -> void:

@@ -4,6 +4,8 @@ extends Control
 ## every change can be seen at once, next to a blue shadow with the setup from before. Below
 ## the same is said in figures, worked out in the background.
 ## Mouse, arrow keys or gamepad.
+## It looks like a machine tool: hammered enamel, steel rules, counters that roll, a recorder
+## that writes on paper. The parts are in shop.gd.
 
 signal edited
 
@@ -75,17 +77,14 @@ const CHART := {"bumps": "Ход задней подвески, %", "jump": "Х�
 const SHOWS := {"clearance": "jump", "travel_front": "jump", "travel_rear": "jump", "bypass_gain": "jump", "bump_stop_stiffness": "jump",
 	"front_weight": "turn", "cg_above_floor": "turn", "loose_mass": "turn", "anti_roll_front": "turn", "anti_roll_rear": "turn", "mass": "start",
 	"engine_brake": "stop", "brake_force": "stop", "brake_bias_front": "stop", "lsd_coast": "turn"}
-const PANEL := 486.0          # width of the left side
-const LOW := 262.0            # height of the figures
-const ACCENT := Color("ffb347")
-const GOOD := Color("7fdc8a")
-const BAD := Color("ff7a5c")
-const WAS := Color("6fb6ff")
-const DIM := Color(1, 1, 1, 0.55)
+const PANEL := 500.0          # width of the left side
+const LOW := 292.0            # height of the paper with the figures and of the keys below it
+const HEAD := 66.0            # height of the strip above the picture
 
 var sim: BuggySim
 var store: SetupStore
 var proving: Proving
+var picture: Look
 var before: BuggyParams       # what is compared with
 var figures := {}             # of the setup now
 var figures_was := {}
@@ -97,11 +96,16 @@ var _speeds: Control
 var _table_view: Control
 var _chart: Control
 var _hint: Label
+var _paper: Control
+var _verdict: Label
 var _tabs: TabContainer
 var _lines := []              # per tab: rows that can be picked, {node, step, hint, key}
 var _picked: Dictionary = {}
 var _slots: Array[Button] = []
-var _tests := {}
+var _tests: Shop.Selector
+var _pages: Shop.Selector
+var _clicks := Shop.Clicks.new()
+var _tags := {}               # name of a ready-made setup -> its tag
 var _back: Button
 var _pinned := ""             # the player's choice of a test, "" = the one that fits
 var _jobs := []               # runs being worked out now
@@ -140,38 +144,67 @@ func _init(car: BuggySim, setups: SetupStore) -> void:
 	store = setups
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	theme = _look()
+	theme = Shop.theme()
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 	hide()
 
 
 func _ready() -> void:
-	var left := PanelContainer.new()
+	add_child(_clicks)
+	resized.connect(queue_redraw)
+	var left := MarginContainer.new()
 	left.set_anchors_preset(Control.PRESET_LEFT_WIDE)
 	left.offset_right = PANEL
+	for side in [["left", 26], ["right", 20], ["top", 18], ["bottom", 14]]:
+		left.add_theme_constant_override("margin_" + side[0], side[1])
+	left.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(left)
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 8)
 	left.add_child(column)
 	_top(column)
+	_pages = Shop.Selector.new(["Подвеска", "Двигатель", "Трансмиссия", "Руль и шины"], 48.0)
+	_pages.above = true
+	_pages.letters = 19
+	_pages.chosen.connect(func(i: int): _tabs.current_tab = i)
+	column.add_child(_pages)
 	_tabs = TabContainer.new()
+	_tabs.tabs_visible = false
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_tabs.tab_focus_mode = Control.FOCUS_NONE
 	column.add_child(_tabs)
 	_table(_page("Подвеска"), SUSPENSION)
 	var engine := _page("Двигатель")
-	_graph = _canvas(engine, 180, _draw_engine)
+	_graph = _canvas(engine, 196, _draw_engine)
 	_table(engine, ENGINE)
 	_transmission(_page("Трансмиссия"))
 	var wheel := _page("Руль и шины")
 	_choice(wheel, "Руль", {true: "Реализм", false: "С помощником"}, func(): return sim.p.real_steering, func(v): sim.p.real_steering = v,
 			"Реализм: руль крутится как угодно на любой скорости и сам контррулит в заносе. С помощником: игра не даёт повернуть сильнее, чем держат шины.")
 	_table(wheel, STEERING)
-	_tabs.tab_changed.connect(func(_i): _pick({}))
+	_heading(wheel, "Картинка")
+	var kinds := Shop.Selector.new(Look.NAMES)
+	kinds.chosen.connect(func(i: int):
+		_clicks.hit(1)
+		look_wanted.emit(i))
+	wheel.add_child(kinds)
+	_refresh.append(func(): kinds.pick(picture.mode if picture else 0))
+	var l := Label.new()
+	l.text = "«Скорость» рисует проще и быстрее. В обоих режимах чёткость сама снижается, если кадры проседают, и возвращается, когда есть запас."
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_color_override("font_color", Shop.FADED)
+	l.add_theme_font_size_override("font_size", 16)
+	wheel.add_child(l)
+	_tabs.tab_changed.connect(func(i: int):
+		_pages.pick(i)
+		_clicks.hit(1)
+		_pick({}))
+	_pages.pick(0)
 	_hint = Label.new()
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.custom_minimum_size.y = 66
-	_hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.72))
-	_hint.add_theme_font_size_override("font_size", 14)
+	_hint.custom_minimum_size.y = 64
+	_hint.add_theme_color_override("font_color", Shop.FADED)
+	_hint.add_theme_font_size_override("font_size", 16)
 	column.add_child(_hint)
 	_say("")
 	_right()
@@ -205,152 +238,146 @@ func is_changed() -> bool:
 
 # --- layout -------------------------------------------------------------------
 
-static func _box(c: Color, round_ := 6, pad := 8, edge := Color.TRANSPARENT) -> StyleBoxFlat:
-	var s := StyleBoxFlat.new()
-	s.bg_color = c
-	s.set_corner_radius_all(round_)
-	s.set_content_margin_all(pad)
-	if edge.a > 0.0:
-		s.border_color = edge
-		s.set_border_width_all(1)
-	return s
-
-
-static func _knob(c: Color) -> ImageTexture:
-	var img := Image.create(22, 22, false, Image.FORMAT_RGBA8)
-	for y in 22:
-		for x in 22:
-			var d := Vector2(x - 10.5, y - 10.5).length()
-			var col := Color("1a1613") if d > 7.6 else c
-			col.a = 1.0 - smoothstep(9.4, 10.4, d)
-			img.set_pixel(x, y, col)
-	return ImageTexture.create_from_image(img)
-
-
-static func _look() -> Theme:
-	var t := Theme.new()
-	t.default_font_size = 15
-	t.set_stylebox("panel", "PanelContainer", _box(Color(0.055, 0.048, 0.042, 0.90), 0, 14))
-	for b in ["Button"]:
-		t.set_stylebox("normal", b, _box(Color(1, 1, 1, 0.08)))
-		t.set_stylebox("hover", b, _box(Color(1, 1, 1, 0.17)))
-		t.set_stylebox("pressed", b, _box(ACCENT))
-		t.set_stylebox("hover_pressed", b, _box(ACCENT.lightened(0.15)))
-		t.set_stylebox("disabled", b, _box(Color(1, 1, 1, 0.03)))
-		t.set_color("font_pressed_color", b, Color("1d1306"))
-		t.set_color("font_hover_pressed_color", b, Color("1d1306"))
-		t.set_color("font_disabled_color", b, Color(1, 1, 1, 0.28))
-	t.set_stylebox("panel", "TabContainer", _box(Color(1, 1, 1, 0.035), 6, 6))
-	t.set_stylebox("tab_selected", "TabContainer", _box(ACCENT, 6, 9))
-	t.set_stylebox("tab_unselected", "TabContainer", _box(Color(1, 1, 1, 0.05), 6, 9))
-	t.set_stylebox("tab_hovered", "TabContainer", _box(Color(1, 1, 1, 0.15), 6, 9))
-	t.set_stylebox("tabbar_background", "TabContainer", StyleBoxEmpty.new())
-	t.set_color("font_selected_color", "TabContainer", Color("1d1306"))
-	t.set_color("font_unselected_color", "TabContainer", Color(1, 1, 1, 0.8))
-	t.set_constant("side_margin", "TabContainer", 0)
-	t.set_constant("tab_separation", "TabContainer", 5)
-	var rail := _box(Color(1, 1, 1, 0.14), 3, 3)
-	t.set_stylebox("slider", "HSlider", rail)
-	t.set_stylebox("grabber_area", "HSlider", _box(ACCENT.darkened(0.25), 3, 3))
-	t.set_stylebox("grabber_area_highlight", "HSlider", _box(ACCENT, 3, 3))
-	t.set_icon("grabber", "HSlider", _knob(Color("f3e6cf")))
-	t.set_icon("grabber_highlight", "HSlider", _knob(Color.WHITE))
-	return t
+## The enamel frame around the picture, with a shadow on what lies behind it.
+func _draw() -> void:
+	var t := Shop.pic("enamel")
+	var w := size.x
+	var h := size.y
+	for b in [Rect2(0, 0, PANEL, h), Rect2(PANEL, 0, w - PANEL, HEAD), Rect2(PANEL, h - LOW, w - PANEL, LOW)]:
+		draw_texture_rect_region(t, b, Rect2(b.position * 2.0, b.size * 2.0))
+	# light falls from the upper left
+	for b in [Rect2(0, 0, PANEL, HEAD), Rect2(0, HEAD, PANEL, h - LOW - HEAD), Rect2(0, h - LOW, PANEL, LOW), Rect2(PANEL, 0, w - PANEL, HEAD), Rect2(PANEL, h - LOW, w - PANEL, LOW)]:
+		var corners := PackedVector2Array([b.position, Vector2(b.end.x, b.position.y), b.end, Vector2(b.position.x, b.end.y)])
+		var shade := PackedColorArray()
+		for q in corners:
+			shade.append(Color(0, 0.035, 0.035, 0.02 + 0.16 * q.x / w + 0.24 * q.y / h))
+		draw_polygon(corners, shade)
+	var hole := Rect2(PANEL, HEAD, w - PANEL - 14, h - LOW - HEAD)
+	draw_texture_rect_region(t, Rect2(w - 14, HEAD, 14, hole.size.y), Rect2((w - 14) * 2, HEAD * 2, 28, hole.size.y * 2))
+	for i in 14:
+		var a := 0.40 * pow(1.0 - i / 14.0, 2.0)
+		draw_rect(Rect2(hole.position.x, hole.position.y + i, hole.size.x, 1), Color(0, 0, 0, a))
+		draw_rect(Rect2(hole.position.x + i, hole.position.y, 1, hole.size.y), Color(0, 0, 0, a * 0.8))
+	# the edge of the sheet catches the light below and on the right
+	draw_rect(hole.grow(1.0), Color("20332f"), false, 2.0)
+	draw_line(Vector2(hole.position.x, hole.end.y + 2), Vector2(hole.end.x, hole.end.y + 2), Color(1, 1, 0.92, 0.38), 1.5)
+	draw_line(Vector2(hole.end.x + 2, hole.position.y), Vector2(hole.end.x + 2, hole.end.y), Color(1, 1, 0.92, 0.30), 1.5)
+	for q in [Vector2(12, 12), Vector2(12, h - 12), Vector2(w - 12, 12), Vector2(w - 12, h - 12)]:
+		draw_circle(q + Vector2(0.5, 1.5), 8.5, Color(0, 0.03, 0.02, 0.4))
+		draw_texture_rect(Shop.pic("screw"), Rect2(q - Vector2(9, 9), Vector2(18, 18)), false)
 
 
 func _top(parent: Control) -> void:
 	var title := Label.new()
 	title.text = "Настройка багги"
-	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_font_override("font", Shop.bold())
+	title.add_theme_font_size_override("font_size", 34)
 	parent.add_child(title)
 	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 5)
 	parent.add_child(row)
 	for n in store.presets:
-		var b := _button(row, n, load_setup.bind(n))
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.add_theme_font_size_override("font_size", 14)
+		_tags[n] = _tag(row, n)
 	row = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 5)
 	parent.add_child(row)
 	for n in SetupStore.SLOTS:
-		var b := _button(row, n, load_setup.bind(n))
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.add_theme_font_size_override("font_size", 14)
+		var b := _tag(row, n)
+		_tags[n] = b
 		_slots.append(b)
 	var l := Label.new()
-	l.text = "  Сохранить в"
-	l.add_theme_font_size_override("font_size", 14)
-	l.add_theme_color_override("font_color", DIM)
+	l.text = " Записать в"
+	l.add_theme_color_override("font_color", Shop.FADED)
 	row.add_child(l)
 	for i in SetupStore.SLOTS.size():
-		_button(row, " %d " % (i + 1), save_setup.bind(SetupStore.SLOTS[i])).add_theme_font_size_override("font_size", 14)
+		_button(row, str(i + 1), save_setup.bind(SetupStore.SLOTS[i])).custom_minimum_size.x = 38
+
+
+func _tag(parent: Control, name_: String) -> Button:
+	var b := _button(parent, name_, load_setup.bind(name_))
+	b.theme_type_variation = "Tag"
+	b.toggle_mode = true
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return b
 
 
 func _right() -> void:
 	# above the picture: which test
+	_tests = Shop.Selector.new(["Авто"] + TESTS.values(), 48.0)
+	_tests.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_tests.offset_left = PANEL
+	_tests.offset_right = -262
+	_tests.offset_top = 11
+	_tests.offset_bottom = 59
+	_tests.letters = 17
+	_tests.chosen.connect(func(i: int):
+		_pinned = "" if i == 0 else TESTS.keys()[i - 1]
+		_clicks.hit(1)
+		_run_test(_pinned if _pinned != "" else _test_for(_picked.get("key", ""))))
+	add_child(_tests)
 	var row := HBoxContainer.new()
-	row.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	row.offset_left = PANEL + 16
-	row.offset_right = -16
+	row.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	row.offset_left = -254
+	row.offset_right = -30
 	row.offset_top = 14
-	row.offset_bottom = 50
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.offset_bottom = 52
+	row.add_theme_constant_override("separation", 8)
 	add_child(row)
-	_test_button(row, "", "Авто")
-	for k in TESTS:
-		_test_button(row, k, TESTS[k])
-	var gap := Control.new()
-	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(gap)
 	var slow := _button(row, "Замедлить", func(): pass)
 	slow.toggle_mode = true
 	slow.toggled.connect(func(on: bool): proving.pace = 0.25 if on else 1.0)
-	_button(row, "Готово", func(): done.emit())
-	for b in row.get_children():
-		if b is Button:
-			b.add_theme_stylebox_override("normal", _box(Color(0.055, 0.048, 0.042, 0.72)))
-	# below: figures and the chart
-	var low := PanelContainer.new()
-	low.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	low.offset_left = PANEL
-	low.offset_top = -LOW
-	add_child(low)
-	var both := HBoxContainer.new()
-	both.add_theme_constant_override("separation", 22)
-	low.add_child(both)
-	_table_view = _canvas(both, 10, _draw_figures)
-	_table_view.custom_minimum_size.x = 400
-	var side := VBoxContainer.new()
-	side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	both.add_child(side)
-	_chart = _canvas(side, 120, _draw_chart)
-	_chart.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var acts := HBoxContainer.new()
-	side.add_child(acts)
-	_back = _button(acts, "Вернуть как было", back)
-	var keep := _button(acts, "Сравнивать с этой", remember)
-	for b in [_back, keep]:
+	var end := _button(row, "Готово", func(): done.emit())
+	end.theme_type_variation = "RedKey"
+	for b in [slow, end]:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.add_theme_font_size_override("font_size", 14)
+	# below: the recorder writes on paper
+	var sheet := _canvas(self, 10, _draw_sheet)
+	sheet.mouse_filter = Control.MOUSE_FILTER_STOP
+	sheet.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	sheet.offset_left = PANEL
+	sheet.offset_right = -14
+	sheet.offset_top = -LOW + 12
+	sheet.offset_bottom = -58
+	_paper = sheet
+	_table_view = _canvas(sheet, 10, _draw_figures)
+	_table_view.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	_table_view.offset_left = 20
+	_table_view.offset_right = 396
+	_table_view.offset_top = 12
+	_table_view.offset_bottom = -4
+	_chart = _canvas(sheet, 10, _draw_chart)
+	_chart.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_chart.offset_left = 412
+	_chart.offset_right = -16
+	_chart.offset_top = 12
+	_chart.offset_bottom = -10
+	var acts := HBoxContainer.new()
+	acts.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	acts.offset_left = PANEL + 6
+	acts.offset_right = -30
+	acts.offset_top = -48
+	acts.offset_bottom = -10
+	acts.add_theme_constant_override("separation", 8)
+	add_child(acts)
+	_back = _button(acts, "Вернуть как было", back)
+	_button(acts, "Сравнивать с этой", remember)
+	_verdict = Label.new()
+	_verdict.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_verdict.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	acts.add_child(_verdict)
 
 
 signal done
-
-
-func _test_button(parent: Control, kind: String, text: String) -> void:
-	var b := _button(parent, text, func():
-		_pinned = kind
-		_run_test(kind if kind != "" else _test_for(_picked.get("key", ""))))
-	b.toggle_mode = true
-	_tests[kind] = b
+signal look_wanted(kind: int)
 
 
 func _run_test(kind: String) -> void:
 	if proving.kind != kind:
 		proving.drive(kind)
-	for k in _tests:
-		_tests[k].set_pressed_no_signal(k == (_pinned if _pinned != "" else ""))
-		_tests[k].add_theme_color_override("font_color", ACCENT if k == kind else Color(1, 1, 1, 0.85))
+	var i := TESTS.keys().find(kind) + 1
+	_tests.pick(i if _pinned != "" else 0)
+	_tests.lit = i
+	_tests.queue_redraw()
 
 
 func _test_for(key: String) -> String:
@@ -373,6 +400,7 @@ func _button(parent: Control, text: String, action: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(func(): _clicks.hit(1))
 	b.pressed.connect(action)
 	parent.add_child(b)
 	return b
@@ -420,7 +448,7 @@ func _page(title_text: String) -> VBoxContainer:
 	margin.add_theme_constant_override("margin_right", 10)
 	scroll.add_child(margin)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 2)
+	box.add_theme_constant_override("separation", 3)
 	margin.add_child(box)
 	_lines.append([])
 	return box
@@ -429,11 +457,16 @@ func _page(title_text: String) -> VBoxContainer:
 func _heading(parent: Control, text: String) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.add_theme_color_override("font_color", ACCENT)
-	l.add_theme_font_size_override("font_size", 17)
-	l.custom_minimum_size.y = 32
+	l.add_theme_font_override("font", Shop.bold())
+	l.add_theme_font_size_override("font_size", 22)
+	l.custom_minimum_size.y = 40
 	l.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	parent.add_child(l)
+	# a groove runs on from the word
+	l.draw.connect(func():
+		var x := l.get_theme_font("font").get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x + 12.0
+		l.draw_line(Vector2(x, l.size.y - 11), Vector2(l.size.x, l.size.y - 11), Color(0.03, 0.09, 0.08, 0.55), 1.5)
+		l.draw_line(Vector2(x, l.size.y - 9.5), Vector2(l.size.x, l.size.y - 9.5), Color(1, 1, 0.92, 0.20), 1.0))
 	return l
 
 
@@ -458,7 +491,7 @@ func _table(parent: Control, rows: Array) -> void:
 ## One line that can be picked with the mouse or the arrow keys.
 func _line(parent: Control, key: String, hint: String, change: Callable) -> VBoxContainer:
 	var node := PanelContainer.new()
-	node.add_theme_stylebox_override("panel", _box(Color.TRANSPARENT, 6, 6))
+	node.add_theme_stylebox_override("panel", _mark(false))
 	node.mouse_filter = Control.MOUSE_FILTER_PASS
 	parent.add_child(node)
 	var line := {"node": node, "hint": hint, "key": key, "change": change}
@@ -472,55 +505,55 @@ func _line(parent: Control, key: String, hint: String, change: Callable) -> VBox
 
 
 func _slider(parent: Control, key: String, text: String, lo: float, hi: float, step: float, unit: String, factor: float, hint: String, read: Callable, write: Callable, read_was: Callable) -> Control:
-	var s := HSlider.new()
+	var s := Shop.Rule.new()
 	var box := _line(parent, key, hint, func(way: float): s.value += way * maxf(step, snappedf((hi - lo) / 50.0, step)))
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_theme_constant_override("separation", 7)
 	box.add_child(row)
 	var l := Label.new()
 	l.text = text
 	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(l)
-	var old := Button.new()        # the value from before; a click brings it back
-	old.flat = true
+	var old := Button.new()        # the value from before on a piece of tape; a click brings it back
 	old.focus_mode = Control.FOCUS_NONE
 	for state in ["normal", "hover", "pressed"]:
-		old.add_theme_stylebox_override(state, StyleBoxEmpty.new())
-	old.add_theme_color_override("font_color", WAS)
-	old.add_theme_color_override("font_hover_color", WAS.lightened(0.4))
-	old.add_theme_font_size_override("font_size", 14)
+		var face := Shop.Plate.new("tape", Vector4(4, 2, 4, 2), Vector4(9, 1, 9, 2), Color.WHITE if state == "normal" else Color(1.15, 1.15, 1.15))
+		old.add_theme_stylebox_override(state, face)
+	for c in ["font_color", "font_hover_color", "font_pressed_color"]:
+		old.add_theme_color_override(c, Color("0e2a42"))
+	old.add_theme_font_size_override("font_size", 16)
+	old.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(old)
-	var v := Label.new()
-	v.custom_minimum_size.x = 96
-	v.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	row.add_child(v)
+	var drums := Shop.Counter.new()
+	drums.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(drums)
+	if unit != "":
+		var u := Label.new()
+		u.text = unit
+		u.custom_minimum_size.x = 50
+		u.add_theme_color_override("font_color", Shop.FADED)
+		row.add_child(u)
 	s.min_value = lo
 	s.max_value = hi
 	s.step = step
-	s.focus_mode = Control.FOCUS_NONE
-	s.scrollable = false                   # the mouse wheel scrolls the page
-	s.custom_minimum_size.y = 24
-	s.mouse_filter = Control.MOUSE_FILTER_PASS
+	s.factor = factor
 	box.add_child(s)
 	var decimals := clampi(ceili(-log(step * factor) / log(10.0) - 0.01), 0, 2)
 	var say := func(x: float) -> String: return String.num(x * factor, decimals).pad_decimals(decimals)
 	var show_it := func(x: float):
-		v.text = say.call(x) + " " + unit
+		drums.say(say.call(x), _busy and not visible)
 		var w = read_was.call() if before else null
 		old.visible = w != null and absf(float(w) - x) > step * 0.4
+		s.was = w if old.visible else null
 		if old.visible:
-			old.text = "было " + say.call(w)
+			old.text = say.call(w)
 		s.queue_redraw()
-	# a blue mark on the rail where it stood
-	s.draw.connect(func():
-		var w = read_was.call() if before else null
-		if w != null and absf(float(w) - s.value) > step * 0.4:
-			var x := 11.0 + (s.size.x - 22.0) * clampf((float(w) - lo) / (hi - lo), 0.0, 1.0)
-			s.draw_rect(Rect2(x - 1.5, s.size.y * 0.5 - 9, 3, 18), WAS))
 	old.pressed.connect(func(): s.value = read_was.call())
 	s.value_changed.connect(func(x: float):
 		show_it.call(x)
 		if not _busy:
+			_clicks.hit(0)
 			write.call(x)
 			_changed(key))
 	_refresh.append(func():
@@ -538,21 +571,12 @@ func _choice(parent: Control, text: String, options: Dictionary, read: Callable,
 	var l := Label.new()
 	l.text = text
 	box.add_child(l)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
-	box.add_child(row)
-	var all := []
-	for i in options.size():
-		var b := _button(row, options.values()[i], set_to.bind(i))
-		b.toggle_mode = true
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.add_theme_font_size_override("font_size", 14)
-		b.mouse_filter = Control.MOUSE_FILTER_PASS
-		all.append(b)
-	_refresh.append(func():
-		var n := options.keys().find(read.call())
-		for i in all.size():
-			all[i].set_pressed_no_signal(i == n))
+	var ball := Shop.Selector.new(options.values())
+	ball.chosen.connect(func(i: int):
+		_clicks.hit(1)
+		set_to.call(i))
+	box.add_child(ball)
+	_refresh.append(func(): ball.pick(options.keys().find(read.call())))
 
 
 func _transmission(page: Control) -> void:
@@ -564,7 +588,7 @@ func _transmission(page: Control) -> void:
 		_choice(page, names[key], DIFFS, func(): return sim.p.get(key), func(v): sim.p.set(key, v),
 				"Открытый не блокирует. LSD держит фрикционами, торсен шестернями, виско густой жидкостью, жёсткая намертво. На ходу включается и выключается клавишей с цифрой.")
 	_gear_title = _heading(page, "Коробка")
-	_speeds = _canvas(page, 120, _draw_speeds)
+	_speeds = _canvas(page, 150, _draw_speeds)
 	var row := HBoxContainer.new()
 	page.add_child(row)
 	_button(row, "Убрать передачу", _gear_count.bind(-1)).size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -591,12 +615,25 @@ func _gear_count(by: int) -> void:
 
 # --- picking and keys -----------------------------------------------------------
 
+## A red mark at the edge shows the line that the keys change.
+static func _mark(on: bool) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(0.02, 0.07, 0.06, 0.20 if on else 0.0)
+	s.border_color = Shop.RED if on else Color.TRANSPARENT
+	s.border_width_left = 4
+	s.content_margin_left = 12
+	s.content_margin_right = 4
+	s.content_margin_top = 4
+	s.content_margin_bottom = 3
+	return s
+
+
 func _pick(line: Dictionary) -> void:
 	if not _picked.is_empty():
-		_picked.node.add_theme_stylebox_override("panel", _box(Color.TRANSPARENT, 6, 6))
+		_picked.node.add_theme_stylebox_override("panel", _mark(false))
 	_picked = line
 	if not line.is_empty():
-		line.node.add_theme_stylebox_override("panel", _box(Color(1, 1, 1, 0.07), 6, 6))
+		line.node.add_theme_stylebox_override("panel", _mark(true))
 		_say(line.hint)
 
 
@@ -681,6 +718,21 @@ func _changed(key := "") -> void:
 	edited.emit()
 
 
+## Is this the setup the buggy has now?
+func _stands(setup) -> bool:
+	if setup == null:
+		return false
+	for k in store.factory:
+		var want = setup.get(k, store.factory[k])
+		var have = sim.p.get(k)
+		if want is float or want is int:
+			if absf(float(want) - float(have)) > 0.0001:
+				return false
+		elif want != have:
+			return false
+	return true
+
+
 func _redraw() -> void:
 	_graph.queue_redraw()
 	_speeds.queue_redraw()
@@ -691,6 +743,9 @@ func _redraw() -> void:
 	_back.disabled = before == null or not is_changed()
 	for i in _slots.size():
 		_slots[i].disabled = store.find(SetupStore.SLOTS[i]) == null
+	for n in _tags:
+		_tags[n].set_pressed_no_signal(_stands(store.find(n)))
+	_paper.queue_redraw()
 
 
 ## Show the values the buggy has now (after a setup or a key in the game).
@@ -785,53 +840,84 @@ func _exit_tree() -> void:
 
 # --- figures --------------------------------------------------------------------
 
+## The paper comes out from under the frame, with holes for the feed along its edges.
+func _draw_sheet() -> void:
+	var c := _paper
+	var w := c.size.x
+	var h := c.size.y
+	c.draw_rect(Rect2(3, 4, w, h), Color(0, 0.03, 0.02, 0.35))
+	c.draw_texture_rect_region(Shop.pic("paper"), Rect2(0, 0, w, h), Rect2(0, 0, w * 2, h * 2))
+	for x: float in [7.0, w - 7.0]:
+		var y := 11.0
+		while y < h:
+			c.draw_circle(Vector2(x, y), 3.0, Color("2c4642"))
+			y += 15.0
+	for i in 9:
+		c.draw_rect(Rect2(0, i, w, 1), Color(0.10, 0.08, 0.05, 0.22 * pow(1.0 - i / 9.0, 2.0)))
+	c.draw_line(Vector2(404, 10), Vector2(404, h - 8), Color(Shop.INK, 0.18), 1.0)
+
+
 func _draw_figures() -> void:
 	var c := _table_view
-	var font := c.get_theme_default_font()
-	var h := c.size.y / (Bench.ROWS.size() + 1.0)
-	var y := h * 0.72
+	var font := Shop.plain()
+	var bold := Shop.bold()
+	var h := c.size.y / Bench.ROWS.size()
+	var y := h * 0.74
 	for r in Bench.ROWS:
-		c.draw_string(font, Vector2(0, y), r[1], HORIZONTAL_ALIGNMENT_LEFT, 214, 15, Color(1, 1, 1, 0.85))
+		c.draw_string(font, Vector2(0, y), r[1], HORIZONTAL_ALIGNMENT_LEFT, 214, 17, Shop.INK)
+		c.draw_line(Vector2(0, y + 5.5), Vector2(c.size.x, y + 5.5), Color(Shop.INK, 0.10), 1.0)
 		if figures.has(r[0]):
 			var f := "%." + str(r[3]) + "f"
 			var a: float = snappedf(figures[r[0]], pow(0.1, r[3]))
 			var b: float = snappedf(figures_was.get(r[0], a), pow(0.1, r[3]))
-			var same := is_equal_approx(a, b)
-			var col := Color.WHITE if same else (GOOD if (a - b) * r[4] > 0.0 else BAD)
-			if not same:
-				c.draw_string(font, Vector2(206, y), f % b, HORIZONTAL_ALIGNMENT_RIGHT, 62, 15, WAS)
-				# an arrow between the two
-				var m := Vector2(284, y - 5)
-				c.draw_line(m - Vector2(7, 0), m + Vector2(6, 0), DIM, 1.5, true)
-				c.draw_line(m + Vector2(6, 0), m + Vector2(2, -4), DIM, 1.5, true)
-				c.draw_line(m + Vector2(6, 0), m + Vector2(2, 4), DIM, 1.5, true)
-			c.draw_string(font, Vector2(294, y), (f % a), HORIZONTAL_ALIGNMENT_RIGHT, 56, 16, col)
-			c.draw_string(font, Vector2(356, y), r[2], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, DIM)
+			if not is_equal_approx(a, b):
+				# the old figure in blue pencil, crossed out; a tick if it got better, a cross if worse
+				var wide := font.get_string_size(f % b, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
+				c.draw_string(font, Vector2(202, y), f % b, HORIZONTAL_ALIGNMENT_RIGHT, 62, 17, Shop.PEN)
+				c.draw_line(Vector2(262 - wide, y - 4), Vector2(266, y - 7), Shop.PEN, 1.6, true)
+				if (a - b) * r[4] > 0.0:
+					c.draw_polyline(PackedVector2Array([Vector2(362, y - 6), Vector2(366, y - 1), Vector2(375, y - 13)]), Color("2f7a45"), 2.4, true)
+				else:
+					c.draw_line(Vector2(364, y - 11), Vector2(373, y - 1), Shop.RED, 2.4, true)
+					c.draw_line(Vector2(373, y - 11), Vector2(364, y - 1), Shop.RED, 2.4, true)
+			c.draw_string(bold, Vector2(268, y), f % a, HORIZONTAL_ALIGNMENT_RIGHT, 56, 18, Shop.INK)
+			c.draw_string(font, Vector2(328, y), r[2], HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(Shop.INK, 0.65))
 		y += h
-	if figures.has("balance"):
-		var now := Bench.balance_word(figures.balance)
-		c.draw_string(font, Vector2(0, y), "В повороте: " + now, HORIZONTAL_ALIGNMENT_LEFT, 400, 15, Color(1, 1, 1, 0.85))
+	_verdict.text = "В повороте " + Bench.balance_word(figures.balance) if figures.has("balance") else ""
+
+
+## Fine red squares, every fifth line stronger, as on recorder paper.
+static func _squares(c: Control, box: Rect2, step: float) -> void:
+	var n := 0
+	var x := box.position.x
+	while x <= box.end.x + 0.1:
+		c.draw_line(Vector2(x, box.position.y), Vector2(x, box.end.y), Color(0.80, 0.36, 0.24, 0.42 if n % 5 == 0 else 0.17), 1.3)
+		x += step
+		n += 1
+	n = 0
+	var y := box.end.y
+	while y >= box.position.y - 0.1:
+		c.draw_line(Vector2(box.position.x, y), Vector2(box.end.x, y), Color(0.80, 0.36, 0.24, 0.42 if n % 5 == 0 else 0.17), 1.3)
+		y -= step
+		n += 1
 
 
 func _draw_chart() -> void:
 	var c := _chart
 	if proving == null or proving.trace.is_empty():
 		return
-	var font := c.get_theme_default_font()
-	c.draw_string(font, Vector2(0, 14), CHART[proving.kind], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1, 0.85))
-	c.draw_string(font, Vector2(c.size.x - 150, 14), "сейчас", HORIZONTAL_ALIGNMENT_RIGHT, 150, 14, ACCENT)
-	if proving.was:
-		c.draw_string(font, Vector2(c.size.x - 150, 14), "было", HORIZONTAL_ALIGNMENT_RIGHT, 90, 14, WAS)
-	var box := Rect2(0, 22, c.size.x, c.size.y - 28)
-	c.draw_rect(box, Color(0, 0, 0, 0.35))
+	var font := Shop.plain()
+	c.draw_string(font, Vector2(0, 13), CHART[proving.kind], HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Shop.INK)
+	var step := (c.size.x - 0.5) / 40.0
+	var rows := floorf((c.size.y - 22) / step)
+	var box := Rect2(0, c.size.y - rows * step, step * 40.0, rows * step)
+	_squares(c, box, step)
 	var t := proving.trace
 	var top := {"bumps": 100.0, "jump": 100.0, "turn": 6.0, "start": 60.0, "stop": 80.0}[proving.kind] as float
 	for k in t:
 		for v in t[k]:
 			top = maxf(top, v * 1.05)
-	for i in range(1, 4):
-		c.draw_line(Vector2(0, box.end.y - box.size.y * i / 4.0), Vector2(box.size.x, box.end.y - box.size.y * i / 4.0), Color(1, 1, 1, 0.07))
-	c.draw_string(font, Vector2(4, box.position.y + 13), "%d" % roundi(top), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, DIM)
+	c.draw_string(font, Vector2(3, box.position.y + 13), "%d" % roundi(top), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(Shop.INK, 0.6))
 	var n: float = Bench.LENGTH[proving.kind] / Bench.DT
 	for k in ["was_old", "now_old", "was", "now"]:
 		if k.begins_with("was") and proving.was == null:
@@ -841,19 +927,36 @@ func _draw_chart() -> void:
 		for i in range(from, t[k].size(), 3):
 			line.append(Vector2(box.size.x * i / n, box.end.y - box.size.y * t[k][i] / top))
 		if line.size() > 1:
-			var col := WAS if k.begins_with("was") else ACCENT
-			c.draw_polyline(line, Color(col, 0.35) if k.ends_with("_old") else col, 2.0, true)
+			var col := Shop.PEN if k.begins_with("was") else Shop.RED
+			c.draw_polyline(line, Color(col, 0.30) if k.ends_with("_old") else col, 1.9, true)
+			if not k.ends_with("_old"):
+				# the pen on its arm
+				var at := line[-1]
+				c.draw_line(at + Vector2(1.5, 2), Vector2(at.x + 15.5, box.position.y - 6), Color(0, 0, 0, 0.18), 3.0, true)
+				c.draw_line(at, Vector2(at.x + 14, box.position.y - 8), Color("8b8f8c"), 2.2, true)
+				c.draw_circle(at, 3.4, col)
 
 
 # --- graphs -------------------------------------------------------------------
 
+## A slip of recorder paper lying on the enamel.
+static func _slip(c: Control) -> void:
+	var r := Rect2(0, 4, c.size.x - 4, c.size.y - 10)
+	c.draw_rect(Rect2(r.position + Vector2(3, 4), r.size), Color(0, 0.03, 0.02, 0.35))
+	c.draw_texture_rect_region(Shop.pic("paper"), r, Rect2(300, 80, r.size.x * 2, r.size.y * 2))
+	Shop.lay(c, "tape_sand", Rect2(r.get_center().x - 34, -4, 68, 17), 4.0, Color(1, 1, 1, 0.93))
+
+
 func _draw_engine() -> void:
 	var c := _graph
 	var p := sim.p
-	var font := c.get_theme_default_font()
+	var font := Shop.bold()
 	var peak := p.peaks()
-	var box := Rect2(8, 30, c.size.x - 16, c.size.y - 52)
-	c.draw_rect(box, Color(0, 0, 0, 0.3))
+	_slip(c)
+	var step := (c.size.x - 28.0) / 40.0
+	var rows := floorf((c.size.y - 66) / step)
+	var box := Rect2(12, 40, step * 40, rows * step)
+	_squares(c, box, step)
 	var top := maxf(peak[0], peak[2]) * 1.1
 	var torque := PackedVector2Array()
 	var power := PackedVector2Array()
@@ -863,26 +966,34 @@ func _draw_engine() -> void:
 		var x := box.position.x + box.size.x * i / 80.0
 		torque.append(Vector2(x, box.end.y - box.size.y * t / top))
 		power.append(Vector2(x, box.end.y - box.size.y * t * rpm / 9549.0 / 0.7355 / top))
-	c.draw_polyline(torque, Color("6ab8ff"), 2.0, true)
-	c.draw_polyline(power, Color("ff7a4a"), 2.0, true)
-	c.draw_string(font, Vector2(8, 20), "%d л.с. при %d об/мин" % [roundi(peak[2]), roundi(peak[3])], HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("ff7a4a"))
-	c.draw_string(font, Vector2(8, 20), "%d Н·м при %d об/мин" % [roundi(peak[0]), roundi(peak[1])], HORIZONTAL_ALIGNMENT_RIGHT, c.size.x - 16, 15, Color("6ab8ff"))
-	c.draw_string(font, Vector2(8, c.size.y - 5), "1000 об/мин", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.6))
-	c.draw_string(font, Vector2(8, c.size.y - 5), "%d" % p.redline, HORIZONTAL_ALIGNMENT_RIGHT, c.size.x - 16, 13, Color(1, 1, 1, 0.6))
+	c.draw_polyline(torque, Shop.PEN, 2.2, true)
+	c.draw_polyline(power, Shop.RED, 2.2, true)
+	c.draw_string(font, Vector2(12, 32), "%d л.с. при %d" % [roundi(peak[2]), roundi(peak[3])], HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Shop.RED)
+	c.draw_string(font, Vector2(12, 32), "%d Н·м при %d" % [roundi(peak[0]), roundi(peak[1])], HORIZONTAL_ALIGNMENT_RIGHT, box.size.x, 17, Shop.PEN)
+	c.draw_string(Shop.plain(), Vector2(12, box.end.y + 15), "1000 об/мин", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(Shop.INK, 0.75))
+	c.draw_string(Shop.plain(), Vector2(12, box.end.y + 15), "%d" % p.redline, HORIZONTAL_ALIGNMENT_RIGHT, box.size.x, 14, Color(Shop.INK, 0.75))
 
 
+## How far every gear reaches, on one scale of speed.
 func _draw_speeds() -> void:
 	var c := _speeds
 	var p := sim.p
-	var font := c.get_theme_default_font()
+	_slip(c)
+	var step := (c.size.x - 28.0) / 40.0
+	var rows := floorf((c.size.y - 34) / step)
+	var box := Rect2(12, 18, step * 40, rows * step)
+	_squares(c, box, step)
 	var n := p.gears.size()
 	var top := 1.0
 	for i in n:
 		top = maxf(top, p.gear_speed(i))
-	var h := (c.size.y - 6.0) / n
+	var h := box.size.y / n
 	for i in n:
 		var v := p.gear_speed(i)
-		var w := (c.size.x - 130.0) * v / top
-		c.draw_rect(Rect2(24, i * h + 3, w, h - 5), Color("ffd24a").darkened(0.35))
-		c.draw_string(font, Vector2(4, i * h + h * 0.5 + 6), str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
-		c.draw_string(font, Vector2(30 + w, i * h + h * 0.5 + 6), "до %d км/ч" % roundi(v), HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		var x := box.position.x + (box.size.x - 100.0) * v / top
+		var y := box.position.y + h * (i + 0.5)
+		var from := box.position.x + ((box.size.x - 100.0) * p.gear_speed(i - 1) / top * 0.72 if i > 0 else 0.0)
+		c.draw_line(Vector2(from + 22, y), Vector2(x, y), Shop.RED, 3.0, true)
+		c.draw_line(Vector2(x, y - 5), Vector2(x, y + 5), Shop.RED, 3.0, true)
+		c.draw_string(Shop.bold(), Vector2(from + 4, y + 6), str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Shop.INK)
+		c.draw_string(Shop.plain(), Vector2(x + 8, y + 5), "%d км/ч" % roundi(v), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Shop.INK)

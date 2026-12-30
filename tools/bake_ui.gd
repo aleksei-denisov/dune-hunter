@@ -1,0 +1,165 @@
+extends SceneTree
+## Paints the materials of the setup screen into assets/ui: hammered enamel, brushed steel,
+## the red slider, keys, tags, painter's tape and paper. Everything is a height field with a
+## colour, lit by one lamp from the upper left.
+##   godot --headless --path . --script res://tools/bake_ui.gd
+
+const FINE := 3               # pixels of the picture per pixel of the design
+const LAMP := Vector3(-0.42, -0.62, 0.66)
+
+const ENAMEL := Color("3f625d")
+const RED := Color("bf2f1b")
+const STEEL := Color("b9bdb8")
+const BONE := Color("efe6d0")
+
+var _grit := FastNoiseLite.new()
+
+
+func _init() -> void:
+	_grit.frequency = 0.9
+	_grit.seed = 4
+	_enamel()
+	_paper()
+	# a steel rule: brushed along its length, edges broken with a file
+	var streak := FastNoiseLite.new()
+	streak.frequency = 0.5
+	_bake("rule", 120, 30, func(x: float, y: float) -> Array:
+		var d := _box(x, y, 120, 30, 2.0)
+		var n := streak.get_noise_2d(x * 0.05, y * 5.0) * 0.6 + streak.get_noise_2d(x * 0.4 + 90.0, y * 9.0) * 0.4
+		return [minf(-d, 1.4) * 0.9 + n * 0.16, STEEL * (1.0 + 0.10 * n - 0.10 * y / 30.0), 0.5, _in(d)])
+	# the slider: red anodised jaw with a window line and a knurled thumb wheel
+	_bake("jaw", 30, 42, func(x: float, y: float) -> Array:
+		var cx := absf(x - 15.0)
+		var body := _box(x - 3.0, y, 24, 40, 3.5)
+		var hole := _box(x - 12.0, y - 2.5, 6, 13.5, 2.0)         # the pointer shows in it
+		var knurl := _box(x - 5.5, y - 20.5, 19, 15, 2.0)
+		var h := minf(-body, 2.2) * 1.0
+		var c := RED
+		var shine := 0.75
+		if knurl < 0.0:
+			h += 1.4 + minf(-knurl, 1.0) * 0.8 + 0.8 * absf(sin((x - 5.5) * PI / 2.4)) + 0.05 * (6.0 - cx)
+			c = RED.darkened(0.12)
+		if hole < 0.0:
+			c = Color("201512") if cx > 0.75 else Color("fff3df")
+			h -= minf(-hole, 1.2)
+			shine = 0.1
+		return [h, c, shine, _in(body)])
+	# keys of bakelite, flat with a soft edge
+	for k in [["key", Color("26201d"), 1.0], ["key_over", Color("3a302b"), 1.0], ["key_down", Color("191412"), -0.6], ["key_off", Color("35504c"), 0.12], ["red", RED, 1.0], ["red_over", RED.lightened(0.14), 1.0], ["red_down", RED.darkened(0.2), -0.6]]:
+		_bake(k[0], 40, 40, func(x: float, y: float) -> Array:
+			var d := _box(x - 1.0, y - 1.0, 38, 37, 7.0)
+			var h := (1.0 - pow(1.0 - clampf(-d / 5.0, 0.0, 1.0), 2.0)) * 3.6 * float(k[2])
+			return [h, k[1], 0.45, _in(d)])
+	# stamped tags of sheet metal, one hole
+	for k in [["tag", STEEL.lerp(Color("c9b98f"), 0.35), 1.0], ["tag_over", STEEL.lerp(Color("e6d6a8"), 0.5).lightened(0.12), 1.0], ["tag_on", RED, 1.0], ["tag_off", Color("35524e"), 0.2]]:
+		_bake(k[0], 60, 34, func(x: float, y: float) -> Array:
+			var d := maxf(_box(x - 1.0, y - 1.0, 58, 31, 5.0), 3.0 - Vector2(x - 8.5, y - 16.5).length())
+			var n := streak.get_noise_2d(x * 1.2, y * 1.2)
+			# a line is rolled in along the edge
+			var h := minf(-d, 1.0) * 1.1 - 0.7 * exp(-pow((-d - 3.2) / 0.7, 2.0)) * float(k[2])
+			return [h + n * 0.22, k[1] * (1.0 + 0.10 * n), 0.35, _in(d)])
+	# blue painter's tape, torn off by hand
+	for k in [["tape", Color("4b9ad6")], ["tape_sand", Color("d9c48f")]]:
+		_bake(k[0], 60, 22, func(x: float, y: float) -> Array:
+			var torn := 1.6 + 1.5 * _grit.get_noise_1d(y * 0.9) + 0.8 * _grit.get_noise_1d(y * 3.1 + 40.0)
+			var torn2 := 1.6 + 1.5 * _grit.get_noise_1d(y * 0.9 + 90.0) + 0.8 * _grit.get_noise_1d(y * 3.1 + 140.0)
+			var d := maxf(maxf(torn - x, x - 60.0 + torn2), maxf(1.0 - y, y - 21.0))
+			var crepe := 0.5 * sin(x * 2.6 + 1.4 * _grit.get_noise_2d(x * 0.2, y * 0.35)) + _grit.get_noise_2d(x * 1.4, y * 0.5)
+			return [minf(-d, 0.5) + crepe * 0.10, k[1] * (1.0 + 0.05 * crepe), 0.08, _in(d) * 0.96])
+	# the ball of a selector and the slot it runs in
+	_bake("ball", 24, 24, func(x: float, y: float) -> Array:
+		var r := Vector2(x - 12.0, y - 12.0).length()
+		return [sqrt(maxf(106.0 - r * r, 0.0)) * 0.72, RED, 0.9, _in(r - 10.0)])
+	_bake("slot", 30, 12, func(x: float, y: float) -> Array:
+		var d := _box(x, y, 30, 12, 6.0)
+		return [-minf(-d, 3.0) * 1.3, Color("1f3431"), 0.1, _in(d)])
+	_bake("screw", 18, 18, func(x: float, y: float) -> Array:
+		var p := Vector2(x - 9.0, y - 9.0)
+		var cut := absf(p.rotated(0.5).x)
+		var h := sqrt(maxf(100.0 - p.length_squared(), 0.0)) * 0.6 - (1.6 if cut < 1.0 else 0.0)
+		return [h, STEEL.darkened(0.12) if cut > 1.0 else Color("38342f"), 0.7, _in(p.length() - 7.6)])
+	quit()
+
+
+static func _in(d: float) -> float:
+	return clampf(0.5 - d * FINE * 0.7, 0.0, 1.0)
+
+
+## Distance to a box with round corners, inside below zero.
+static func _box(x: float, y: float, w: float, h: float, r: float) -> float:
+	var q := Vector2(absf(x - w * 0.5) - w * 0.5 + r, absf(y - h * 0.5) - h * 0.5 + r)
+	return Vector2(maxf(q.x, 0.0), maxf(q.y, 0.0)).length() + minf(maxf(q.x, q.y), 0.0) - r
+
+
+## what(x, y) -> [height, colour, shine, alpha]
+func _bake(name_: String, w: int, h: int, what: Callable) -> void:
+	var wide := w * FINE
+	var high := h * FINE
+	var all := []
+	for y in high + 1:
+		for x in wide + 1:
+			all.append(what.call((x + 0.5) / FINE, (y + 0.5) / FINE))
+	var img := Image.create(wide, high, true, Image.FORMAT_RGBA8)
+	var half := (LAMP.normalized() + Vector3(0, 0, 1)).normalized()
+	for y in high:
+		for x in wide:
+			var i := y * (wide + 1) + x
+			var p: Array = all[i]
+			var n := Vector3((p[0] - all[i + 1][0]) * FINE, (p[0] - all[i + wide + 1][0]) * FINE, 1.6).normalized()
+			var c := _lit(p[1], n, p[2], half)
+			c.a = p[3]
+			img.set_pixel(x, y, c)
+	img.fix_alpha_edges()
+	img.save_png("res://assets/ui/%s.png" % name_)
+	print(name_)
+
+
+static func _lit(c: Color, n: Vector3, shine: float, half: Vector3) -> Color:
+	var flat := LAMP.normalized().z
+	var light := 0.45 + 0.55 * maxf(n.dot(LAMP.normalized()), 0.0) / flat
+	var spec := pow(maxf(n.dot(half), 0.0), 28.0) - pow(half.z, 28.0)
+	var o := c * light + Color(1, 0.97, 0.9) * maxf(spec, 0.0) * shine
+	return Color(clampf(o.r, 0, 1), clampf(o.g, 0, 1), clampf(o.b, 0, 1))
+
+
+## Hammer enamel, as on old machine tools: drops that ran together, bright rims, dark wells.
+func _enamel() -> void:
+	var cells := FastNoiseLite.new()
+	cells.noise_type = FastNoiseLite.TYPE_CELLULAR
+	cells.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	cells.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	cells.frequency = 0.040
+	cells.cellular_jitter = 1.0
+	var soft := FastNoiseLite.new()
+	soft.frequency = 0.012
+	var a := cells.get_seamless_image(512, 512, false, false, 0.15, false)
+	var b := soft.get_seamless_image(512, 512, false, false, 0.15, true)
+	var img := Image.create(512, 512, true, Image.FORMAT_RGB8)
+	var half := (LAMP.normalized() + Vector3(0, 0, 1)).normalized()
+	var high := func(x: int, y: int) -> float: return 1.0 - pow(a.get_pixel(x & 511, y & 511).r, 1.6)
+	for y in 512:
+		for x in 512:
+			var h: float = high.call(x, y)
+			var n := Vector3((high.call(x - 1, y) - high.call(x + 1, y)) * 3.2, (high.call(x, y - 1) - high.call(x, y + 1)) * 3.2, 1.0).normalized()
+			var c := ENAMEL * (0.93 + 0.14 * b.get_pixel(x, y).r) * (0.94 + 0.08 * h)
+			img.set_pixel(x, y, _lit(c, n, 0.16, half))
+	img.save_png("res://assets/ui/enamel.png")
+	print("enamel")
+
+
+## Thick paper with fibres.
+func _paper() -> void:
+	var fine := FastNoiseLite.new()
+	fine.frequency = 0.09
+	fine.fractal_octaves = 4
+	var wide := FastNoiseLite.new()
+	wide.frequency = 0.008
+	var a := fine.get_seamless_image(512, 512)
+	var b := wide.get_seamless_image(512, 512)
+	var img := Image.create(512, 512, true, Image.FORMAT_RGB8)
+	for y in 512:
+		for x in 512:
+			var v := 0.955 + 0.045 * a.get_pixel(x, y).r + 0.035 * (b.get_pixel(x, y).r - 0.5)
+			img.set_pixel(x, y, Color(BONE.r * v, BONE.g * v, BONE.b * v))
+	img.save_png("res://assets/ui/paper.png")
+	print("paper")

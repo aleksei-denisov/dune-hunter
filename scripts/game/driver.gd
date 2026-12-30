@@ -30,8 +30,10 @@ const THIGH := 0.47
 const SHIN := 0.46
 const WRIST := Vector3(0.037, 0.058, 0.066)        # from the middle of the fist, z down the bar
 const BACK := 0.92                                 # rad, holding the rim the back of the hand turns to the driver by this
-const SLANT := 0.75                                # rad, the bar runs aslant through the palm, from the first finger to the heel
 const PEDAL := 0.42                                # rad, travel of a pedal
+const RATIO := 4.4                                 # turns of the steering wheel for one of the front wheels: 150 degrees to the lock
+const LENS := 0.072                                # m, from the eyes to the glass of the goggles
+const WIPE := 1.35                                 # s, from the wheel over the goggles and back
 const LOW := -0.10                                 # rad below the middle of the wheel
 
 var sim: BuggySim
@@ -64,7 +66,14 @@ var _pull := 0.0                  # hand brake
 var _gear := 1
 var _foot := 0.0                  # right foot: 0 gas .. 1 brake
 var _press := [0.0, 0.0, 0.0]
+var muted := false
 var _wipe := 0.0
+var _rubbing := AudioStreamPlayer.new()
+var _at: Array[float] = [0.0, 0.0]                 # rad, where the hands hold the rim, 0 = nine and three o'clock, to the right
+var _free: Array[float] = [-1.0, -1.0]             # 0 .. 1 while a hand reaches for another place on the rim
+var _to: Array[float] = [0.0, 0.0]
+var _from: Array[float] = [0.0, 0.0]
+var _turned := 0.0                                 # rad, the steering wheel
 
 
 func _init(car: BuggySim, material: Material) -> void:
@@ -75,6 +84,9 @@ func _init(car: BuggySim, material: Material) -> void:
 	clods = goggles
 	_body.position = HIP
 	add_child(_body)
+	_rubbing.stream = _rub_sound()
+	_rubbing.volume_db = -11.0
+	add_child(_rubbing)
 	_head.position = NECK
 	_body.add_child(_head)
 	_torso()
@@ -448,186 +460,7 @@ func _arm(s: float) -> Array:
 		tab.append(row)
 	k.use(LEATHER_DARK, 0.62)
 	k.skin(tab)
-	return [k.limb(self, _mat, UPPER), _fist(s).node(self, _mat)]
-
-
-## One outline across the hand: u from the knuckles to the wrist, `half` its width and
-## thickness. `from`..`to` are the parts of the circle to draw, `off` lies over the skin.
-static func _hand_row(t: float, u: float, from := 0.0, to := TAU, off := 0.0, n := 28) -> Array:
-	const SHAPE := [[0.000, 0.0330, 0.0120, 0.0400], [0.012, 0.0365, 0.0165, 0.0425], [0.030, 0.0385, 0.0185, 0.0430], [0.050, 0.0390, 0.0200, 0.0415], [0.070, 0.0385, 0.0215, 0.0375], [0.088, 0.0375, 0.0215, 0.0315], [0.106, 0.0370, 0.0205, 0.0275], [0.122, 0.0370, 0.0200, 0.0260]]
-	var at := Vector2(-0.016, 0.0)      # y, z down the bar
-	var way := Vector2.RIGHT
-	var steps := 16
-	for i in steps:
-		var slant := lerpf(0.30, SLANT, smoothstep(0.0, 0.050, u * (i + 0.5) / steps))
-		at += Vector2(cos(slant), sin(slant)) * u / steps
-	var here := lerpf(0.30, SLANT, smoothstep(0.0, 0.050, u))
-	way = Vector2(cos(here), sin(here))
-	var j := 0
-	while j < SHAPE.size() - 2 and u > SHAPE[j + 1][0]:
-		j += 1
-	var f := clampf((u - SHAPE[j][0]) / (SHAPE[j + 1][0] - SHAPE[j][0]), 0.0, 1.0)
-	var x := lerpf(SHAPE[j][1], SHAPE[j + 1][1], f)
-	var thick := lerpf(SHAPE[j][2], SHAPE[j + 1][2], f)
-	var half := lerpf(SHAPE[j][3], SHAPE[j + 1][3], f)
-	var row := []
-	for i in n + 1:
-		var a := lerpf(from, to, float(i) / n)
-		var c := cos(a)
-		var w := signf(sin(a)) * pow(absf(sin(a)), 0.75)
-		# the back arches over the middle finger and falls off to the little one
-		var high := signf(c) * pow(absf(c), 0.85) * (thick + off) - 0.0035 * maxf(-w, 0.0) * maxf(c, 0.0)
-		# the leather gathers before the wrist and pulls towards the thumb
-		high += 0.0011 * sin(u * 560.0 + 1.6 * w + 0.8 * sin(w * 4.0)) * smoothstep(0.074, 0.092, u) * maxf(c, -0.3)
-		var side := w * (half + off)
-		row.append(Vector3(x + high, at.x + way.y * side, (-at.y + way.x * side) * t))
-	return row
-
-
-## A gloved hand closed around a bar. Origin in the bar, x out over the back of the hand,
-## y to the wrist, thumb up along the bar (which is -z .. +z by side).
-func _fist(s: float) -> Parts:
-	var t := -s                   # sign of "up" along z
-	var k := Parts.new()
-	var rows := []
-	for i in 41:
-		rows.append(_hand_row(t, 0.122 * (40 - i) / 40.0, 0.0, TAU, 0.0, 40))
-	# leather over the back, darker and thicker on the inside of the hand
-	k.skin(rows, func(_i: int, q: int) -> void:
-		if q > 11 and q < 30:
-			k.use(LEATHER_DARK, 0.60)
-		else:
-			k.use(LEATHER, 0.62))
-	var on := func(u: float, a: float, off: float) -> Vector3: return _hand_row(t, u, a, a, off, 1)[0]
-	# four fingers: from the knuckles over the outer side, around the far side of the bar, tips in the palm
-	for i in 4:
-		var z: float = [0.0300, 0.0102, -0.0096, -0.0280][i] * t
-		var r: float = [0.0104, 0.0108, 0.0104, 0.0092][i]
-		var g: float = [0.98, 1.03, 0.99, 0.90][i]
-		var shift := 0.31 * z * t        # the row of knuckles runs across the hand, not across the bar
-		var path := []
-		for q in [[0.0400, 0.020, 1.0], [0.0405, 0.000, 1.0], [0.0335, -0.0175, 0.75], [0.0170, -0.0270, 0.35], [-0.0030, -0.0270, 0.0], [-0.0165, -0.0205, 0.0], [-0.0230, -0.0105, 0.0]]:
-			path.append(Vector3(q[0] * g, q[1] * g + shift * q[2], z))
-		k.use(LEATHER, 0.62)
-		_tube(k, path, [r * 1.05, r * 1.14, r * 1.06, r * 1.08, r, r * 0.96, r * 0.88], [1.55, 1.80, 2.85, 3.10, 4.4])
-		# a padded cap sewn over the knuckle, and ribs of rubber on the finger behind it
-		var cap := Vector3(0.0440 * g, 0.0010 + shift, z)
-		k.use(LEATHER_DARK, 0.58)
-		k.ball(Transform3D(Basis(Vector3.BACK, 0.35).scaled(Vector3(0.0118, 0.0150, r * 0.98)), cap), 22, 14)
-		k.use(BLACK, 0.45)
-		for j in 3:
-			var a: Vector3 = path[1].lerp(path[2], 0.50 + 0.26 * j)
-			var out := Vector3(0.93 - 0.22 * j, -0.36 - 0.22 * j, 0.0).normalized()
-			k.box(Vector3(0.0030, 0.0026, r * 1.05), a + out * (r * 1.09), 0.0010, Basis(Vector3.BACK, atan2(out.y, out.x)))
-	# thumb: over the near side of the bar, bent at the joint, its tip hooked on the inner side
-	var thumb := [Vector3(0.0360, 0.0660, -0.036 * t), Vector3(0.0330, 0.0560, -0.012 * t), Vector3(0.0270, 0.0450, 0.012 * t), Vector3(0.0130, 0.0370, 0.029 * t), Vector3(-0.0040, 0.0305, 0.037 * t), Vector3(-0.0170, 0.0215, 0.040 * t)]
-	k.use(LEATHER, 0.62)
-	_tube(k, thumb, [0.0180, 0.0190, 0.0165, 0.0138, 0.0128, 0.0110], [1.55, 1.75, 2.85, 3.05, 3.25])
-	# a second layer where it rubs on the rim, sewn on
-	var over := Vector3(0.10, 0.88, 0.46 * t).normalized()
-	var patch := []
-	var hem := [[], []]
-	for i in 15:
-		var u := lerpf(3.35, 4.75, i / 14.0)
-		var j := int(u)
-		var c: Vector3 = thumb[j].lerp(thumb[j + 1], u - j)
-		var way: Vector3 = (thumb[j + 1] - thumb[j]).normalized()
-		var rr := lerpf([0.0180, 0.0190, 0.0165, 0.0138, 0.0128, 0.0110][j], [0.0190, 0.0165, 0.0138, 0.0128, 0.0110, 0.0110][j], u - j)
-		var top := (over - way * over.dot(way)).normalized()
-		var across := way.cross(top)
-		var row := []
-		var wide := 1.05 * sqrt(maxf(1.0 - pow(absf(i / 7.0 - 1.0), 4.0), 0.03))
-		for q in 11:
-			var a := lerpf(-wide, wide, q / 10.0)
-			row.append(c + (top * cos(a) + across * sin(a)) * (rr + 0.0011 - 0.0012 * pow(absf(q / 5.0 - 1.0), 6.0)))
-		patch.append(row)
-		for e in 2:
-			var a := wide * (0.80 if e == 0 else -0.80)
-			hem[e].append(c + (top * cos(a) + across * sin(a)) * (rr + 0.0012))
-	k.use(LEATHER_DARK, 0.58)
-	k.skin(patch)
-	_stitch(k, hem[0], 0.0028, 0.0018, 0.0005)
-	_stitch(k, hem[1], 0.0028, 0.0018, 0.0005)
-	# the skin between it and the first finger
-	k.use(LEATHER, 0.62)
-	_tube(k, [Vector3(0.0340, 0.044, 0.000), Vector3(0.0340, 0.032, 0.016 * t), Vector3(0.0370, 0.014, 0.028 * t)], [0.0180, 0.0155, 0.0115])
-	# airy knit over the back, edged with piping, with three moulded bars that taper to the wrist
-	k.use(KNIT, 0.92)
-	rows = []
-	for i in 13:
-		rows.append(_hand_row(t, lerpf(0.076, 0.026, i / 12.0), -0.98, 0.80, 0.0010, 18))
-	k.skin(rows)
-	var edge := []
-	for i in 41:
-		var v := i / 10.0
-		var side := int(v)
-		var f := v - side
-		var u: float = [lerpf(0.026, 0.076, f), 0.076, lerpf(0.076, 0.026, f), 0.026, 0.026][side]
-		var a: float = [-0.98, lerpf(-0.98, 0.80, f), 0.80, lerpf(0.80, -0.98, f), -0.98][side]
-		edge.append(on.call(u, a, 0.0010))
-	k.use(Color(0.50, 0.070, 0.050, 0.9), 0.60)
-	k.pipe(edge, 0.0011, 0.0, 7)
-	for i in 3:
-		var mid: float = [-0.56, -0.08, 0.40][i]
-		var bar := []
-		for j in 11:
-			var v := j / 10.0
-			var wide := 0.125 * pow(maxf(1.0 - pow(absf(2.0 * v - 1.0), 4.0), 0.0), 0.5) * lerpf(1.0, 0.72, v)
-			var row := []
-			for q in 9:
-				var w := q / 4.0 - 1.0
-				row.append(on.call(lerpf(0.032, 0.070, v), mid * lerpf(1.0, 0.80, v) + wide * w, 0.0008 + 0.0030 * sqrt(maxf(1.0 - w * w, 0.0)) * sin(PI * lerpf(0.06, 0.94, v))))
-			bar.append(row)
-		k.use(BLACK, 0.42)
-		k.skin(bar)
-	# seams of the leather beside the knit
-	for a: float in [-1.12, 0.94]:
-		var line := []
-		for i in 24:
-			line.append(on.call(lerpf(0.020, 0.090, i / 23.0), a, 0.0004))
-		_stitch(k, line, 0.0030, 0.0019, 0.0005)
-	return k
-
-
-## A soft tube through the points with its own radius at each, round at the far end.
-## `creases` = places (point number and part of the way to the next) where a finger bends.
-static func _tube(k: Parts, points: Array, radii: Array, creases := []) -> void:
-	const FINE := 9
-	var rows := []
-	var shades := []
-	var steps := (points.size() - 1) * FINE
-	var side := Vector3.ZERO
-	for i in steps + 6:
-		var u := minf(float(i) / FINE, points.size() - 1.0)
-		var j := mini(int(u), points.size() - 2)
-		var f := u - j
-		var a: Vector3 = points[j]
-		var b: Vector3 = points[j + 1]
-		var before: Vector3 = points[j - 1] if j > 0 else a * 2.0 - b
-		var after: Vector3 = points[j + 2] if j + 2 < points.size() else b * 2.0 - a
-		var c := a.cubic_interpolate(b, before, after, f)
-		var way := (a.cubic_interpolate(b, before, after, minf(f + 0.05, 1.0)) - a.cubic_interpolate(b, before, after, f - 0.05)).normalized()
-		var r := lerpf(radii[j], radii[j + 1], f)
-		var dent := 0.0
-		for at: float in creases:
-			dent += exp(-pow((u - at) / 0.085, 2.0))
-		r *= 1.0 - 0.075 * dent
-		if i > steps:                   # the tip
-			var w := (i - steps) / 5.0 * PI / 2.0
-			c += way * r * sin(w)
-			r = maxf(r * cos(w), 0.0002)
-		side = (side - way * side.dot(way)) if i > 0 else way.cross(Vector3(0.31, 0.52, 0.79))
-		side = side.normalized()
-		var up := way.cross(side)
-		var row := []
-		var shade := []
-		for q in 21:
-			var v := TAU * (q % 20) / 20
-			row.append(c + (side * cos(v) + up * sin(v)) * r)
-			shade.append(1.0 - 0.38 * minf(dent, 1.0))
-		rows.append(row)
-		shades.append(shade)
-	k.skin(rows, Callable(), shades)
+	return [k.limb(self, _mat, UPPER), Glove.new(self, _mat, s)]
 
 
 func _leg(s: float) -> Array:
@@ -699,14 +532,58 @@ func live(dt: float, raised: float) -> void:
 		clods = minf(clods + sim.landing * 0.010, 1.0)
 	smear = move_toward(smear, 0.0, dt / 30.0)
 	if wiping >= 0.0:
-		wiping += dt / 0.75
+		var before := wiping
+		wiping += dt / WIPE
 		if wiping >= 1.0:
 			wiping = -1.0
+		if before < 0.74 and (wiping >= 0.74 or wiping < 0.0):          # the glove is off the lens
 			corners = clampf(maxf(corners * 0.7, 0.55 * maxf(goggles, clods)), 0.0, 0.5)
 			smear = maxf(goggles, clods)
 			goggles *= 0.10
 			clods *= 0.08
-	_wipe = move_toward(_wipe, 1.0 if wiping >= 0.0 and wiping < 0.8 else 0.0, dt * 6.0)
+	_wipe = smoothstep(0.0, 0.25, wiping) * (1.0 - smoothstep(0.73, 1.0, wiping)) if wiping >= 0.0 else 0.0
+	_wind(dt)
+
+
+## Winding the wheel. A hand goes with the rim as far as the arm likes, then it lets go and
+## takes hold again further back, while the other one keeps turning. Small turns need no
+## new hold, and driving straight on both hands settle at nine and three o'clock.
+func _wind(dt: float) -> void:
+	const UP := 1.30              # rad, how far a hand goes up over the top
+	const DOWN := 0.80            # and down towards the lap
+	var now := sim.steer * RATIO
+	var by := now - _turned
+	_turned = now
+	var off: Array[float] = [_wipe, maxf(_shift, _pull)]
+	for a in 2:
+		if off[a] > 0.02:         # busy elsewhere, comes back to its own place
+			_at[a] = 0.0
+			_free[a] = -1.0
+		elif _free[a] >= 0.0:
+			_free[a] += dt / 0.24
+			_at[a] = lerpf(_from[a], _to[a], smoothstep(0.0, 1.0, _free[a]))
+			if _free[a] >= 1.0:
+				_free[a] = -1.0
+		else:
+			_at[a] = clampf(_at[a] + by, -1.55, 1.55)       # at the very end the rim slides through
+	var late := [0.0, 0.0]
+	for a in 2:
+		var up := _at[a] * (1.0 if a == 0 else -1.0)        # the left hand goes up when the wheel turns right
+		late[a] = maxf(up / UP, -up / DOWN)
+	var pick := 0 if late[0] > late[1] else 1
+	var other := 1 - pick
+	if _free[pick] < 0.0 and _free[other] < 0.0 and off[pick] <= 0.02 and off[other] <= 0.02:
+		var to := 0.0
+		if late[pick] > 1.0:
+			var rising := _at[pick] * (1.0 if pick == 0 else -1.0) > 0.0
+			to = -signf(_at[pick]) * (0.45 if rising else 0.95)
+		elif absf(now) > 0.30 or absf(_at[pick]) < 0.30:
+			for a in 2:
+				_at[a] = move_toward(_at[a], 0.0, dt * 0.5) if absf(now) < 0.5 else _at[a]
+			return
+		_from[pick] = _at[pick]
+		_to[pick] = to
+		_free[pick] = 0.0
 
 
 ## The head is five kilos with the helmet on a neck that gives way and pulls back. A jolt or a
@@ -744,13 +621,18 @@ func swing() -> Vector3:
 ## Nod and tilt that go with it, rad: x nose up, z to the left.
 func _tilt() -> Vector3:
 	var at := swing()
-	return Vector3(at.z * 2.2 + 0.0025 * sin(_life * 1.7 + 0.6) + 0.002 * sin(_life * 0.61), 0.0025 * sin(_life * 0.43),
+	# the head goes to meet the glove and is drawn along by it
+	var met := _wipe * 0.05
+	var drawn := (smoothstep(0.40, 0.55, wiping) - smoothstep(0.70, 0.95, wiping)) * 0.05 if wiping >= 0.0 else 0.0
+	return Vector3(-met + at.z * 2.2 + 0.0025 * sin(_life * 1.7 + 0.6) + 0.002 * sin(_life * 0.61), drawn + 0.0025 * sin(_life * 0.43),
 			-at.x * 2.4 - clampf(_braced.x * 0.011, -0.11, 0.11) + 0.002 * sin(_life * 0.37))
 
 
 func wipe() -> void:
 	if wiping < 0.0:
 		wiping = 0.0
+		if is_inside_tree() and not muted:
+			_rubbing.play()
 
 
 ## l = how far the loose masses have moved, m.
@@ -767,35 +649,91 @@ func pose(l: Vector3) -> void:
 func _hands() -> void:
 	for a in 2:
 		var s := -1.0 if a == 0 else 1.0
-		# at nine and three o'clock, just above the side spokes; in tight bends the rim slides through
-		var turned := sim.steer * 2.6
-		var at := (PI - LOW if s < 0.0 else LOW) + clampf(turned, -0.85, 0.85) - turned
+		# at nine and three o'clock, just above the side spokes
+		var at := (PI - LOW if s < 0.0 else LOW) + _at[a] - sim.steer * RATIO
+		var reach := sin(PI * clampf(_free[a], 0.0, 1.0))
+		var open := 0.62 * reach
 		var out := Vector3(cos(at), 0.0, sin(at))
-		var grip := wheel.transform * Transform3D(Basis(out, Vector3.UP, out.cross(Vector3.UP)), out * 0.155)
+		var grip := wheel.transform * Transform3D(Basis(out, Vector3.UP, out.cross(Vector3.UP)), out * (0.155 + 0.030 * reach) + Vector3.UP * 0.052 * reach)
 		if s > 0.0 and _shift > 0.0:
 			# palm down on the knob
 			var knob := lever.transform * Transform3D(Basis.IDENTITY, Vector3(-0.02, 0.375, -0.043))
 			grip = _way(grip, Transform3D(Basis(Vector3(0.25, 1.0, 0.0).normalized(), Vector3(0.0, 0.0, 1.0), Vector3(1.0, -0.25, 0.0).normalized()).orthonormalized(), knob.origin), _shift, Vector3(0, 0.05, 0.03))
+			open = maxf(open, 0.55 * sin(PI * _shift) + 0.22 * _shift)
 		if s > 0.0 and _pull > 0.0:
 			var rod: Transform3D = brakes[1].transform * Transform3D(Basis.IDENTITY, Vector3(0, 0.25, -0.10))
 			grip = _way(grip, Transform3D(Basis(Vector3.RIGHT, Vector3(0, 0, 1), Vector3(0, -1, 0)), rod.origin), _pull, Vector3(0.02, 0.05, 0.03))
+			open = maxf(open, 0.55 * sin(PI * _pull))
 		if s < 0.0 and _wipe > 0.0:
-			# the glove goes across the goggles, palm to the lens
-			var sweep := lerpf(-0.085, 0.075, smoothstep(0.12, 0.80, maxf(wiping, 0.0)) if wiping >= 0.0 else 1.0)
-			var face := _body.transform * _head.transform * Transform3D(Basis(Vector3(0, 0, -1), Vector3(-0.75, -0.66, 0), Vector3(-0.66, 0.75, 0)).orthonormalized(), Vector3(sweep, 0.125, -0.185))
-			grip = _way(grip, face, _wipe, Vector3(-0.04, 0.02, -0.06))
+			open = maxf(open, smoothstep(0.05, 0.55, _wipe))
+			grip = _way(grip, _body.transform * _head.transform * _on_lens(_arms[a][1]), _wipe, Vector3(-0.05, -0.02, -0.10))
+		_arms[a][1].bend(open)
 		var shoulder := _body.transform * Vector3(SHOULDER.x * s, SHOULDER.y, SHOULDER.z)
 		# turn the fist around the bar: the forearm goes on where the back of the hand ends,
 		# the wrist only bent back as in any firm grip, so its back faces the driver
 		var way := Vector3(0.0 if s < 0.0 else 0.12, -1.0, 0.0)      # elbows hang; the left one has to stay inside the cage
+		if s < 0.0:
+			way += Vector3(-0.35, 0.25, -0.35) * _wipe
 		var to_elbow := grip.basis.inverse() * (_joint(shoulder, grip.origin, UPPER, FORE + 0.08, way) - grip.origin)
 		var away := (maxf(_shift, _pull) if s > 0.0 else _wipe)      # off the rim
-		var lean := lerpf(-BACK, clampf(atan2(to_elbow.x, to_elbow.y) * 0.6, -0.6, 0.6), away)
+		var lean := lerpf(-BACK, clampf(atan2(to_elbow.x, to_elbow.y) * 0.6, -0.6, 0.6) if s > 0.0 else 0.0, away)
 		grip.basis = grip.basis * Basis(Vector3.BACK, -lean)
 		var wrist := grip * Vector3(WRIST.x, WRIST.y, WRIST.z * s)
 		var elbow := _joint(shoulder, wrist, UPPER, FORE, way)
 		_bend(_arms[a][0], shoulder, elbow, wrist, UPPER, FORE)
 		_arms[a][1].transform = grip
+
+
+## 1 = the glove is right in front of the eyes.
+func near() -> float:
+	return smoothstep(0.35, 0.85, _wipe)
+
+
+## Leather on plastic, heard through the bones: dull noise that follows the speed of the glove.
+static func _rub_sound() -> AudioStreamWAV:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var n := int(22050 * WIPE)
+	var d := PackedByteArray()
+	d.resize(n * 2)
+	var low := 0.0
+	var mid := 0.0
+	for i in n:
+		var w := float(i) / n
+		var press := smoothstep(0.20, 0.23, w) * exp(-pow((w - 0.30) / 0.07, 2.0)) * 0.7 + exp(-pow((w - 0.59) / 0.115, 2.0)) * (1.0 - smoothstep(0.72, 0.76, w))
+		var tone := 0.10 + 0.16 * press
+		low += (rng.randf_range(-1, 1) - low) * tone
+		mid += (low - mid) * 0.02
+		var grit := 1.0 + 0.5 * sin(i * 0.021 + 3.0 * sin(i * 0.0013))
+		var tap := exp(-pow((w - 0.215) / 0.006, 2.0)) * sin(i * 0.032) * 0.35
+		d.encode_s16(i * 2, int(clampf((low - mid) * press * grit * 1.5 + tap, -1, 1) * 30000))
+	var out := AudioStreamWAV.new()
+	out.format = AudioStreamWAV.FORMAT_16_BITS
+	out.mix_rate = 22050
+	out.data = d
+	return out
+
+
+## Where the finger tips are on the lens, in m from the middle of the view: they land in the
+## middle, press on to the right and are drawn back over the whole lens to the left.
+func rub() -> Vector2:
+	var w := maxf(wiping, 0.0)
+	var x := lerpf(0.010, 0.088, smoothstep(0.20, 0.40, w))
+	x = lerpf(x, -0.135, smoothstep(0.42, 0.76, w))
+	return Vector2(x, 0.004 + 0.010 * sin(w * 9.0))
+
+
+## The flat left hand with its pads on the goggles, seen from the neck.
+func _on_lens(hand: Glove) -> Transform3D:
+	var tips := rub()
+	var up := 0.30 + 0.9 * tips.x                  # rad, the arm swings around the elbow
+	var h := Vector3(cos(up), sin(up), 0.0)
+	# the back of the hand looks forward, the heel stands off the lens a little
+	var back := Vector3(0, 0, -1).rotated(h.cross(Vector3(0, 0, -1)).normalized(), 0.16)
+	var along := h.rotated(h.cross(Vector3(0, 0, -1)).normalized(), 0.16)
+	var flat := hand.points()
+	var b := Basis(back, along, back.cross(along)) * Basis(Vector3.RIGHT, flat, Vector3.RIGHT.cross(flat)).inverse()
+	return Transform3D(b, EYES + Vector3(tips.x, tips.y, -LENS) - b * hand.pads())
 
 
 ## From the wheel to somewhere else in an arc.
@@ -864,4 +802,5 @@ func eyes() -> Transform3D:
 
 ## The goggles sit on foam and lag behind the head a little: right and down, in half screens.
 func slip() -> Vector2:
-	return Vector2(clampf(-_neck_v.x * 0.018, -0.016, 0.016), clampf(_neck_v.y * 0.030, -0.022, 0.022))
+	var pushed := (smoothstep(0.22, 0.34, wiping) * 0.010 - smoothstep(0.42, 0.52, wiping) * 0.024) * (1.0 - smoothstep(0.72, 0.84, wiping)) if wiping >= 0.0 else 0.0
+	return Vector2(clampf(-_neck_v.x * 0.018, -0.016, 0.016) + pushed, clampf(_neck_v.y * 0.030, -0.022, 0.022) - absf(pushed) * 0.3)

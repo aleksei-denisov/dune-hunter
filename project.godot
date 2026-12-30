@@ -16,6 +16,10 @@ window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/subwindows/embed_subwindows=false
 
+[gui]
+
+theme/custom_font="res://assets/ui/pantograph.ttf"
+
 [physics]
 
 common/physics_ticks_per_second=120

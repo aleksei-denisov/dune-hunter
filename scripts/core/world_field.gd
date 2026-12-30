@@ -283,7 +283,7 @@ func _land(x: float, z: float, w: PackedFloat64Array, r: RoadNet.Hit) -> float:
 	if w[MOUNTAINS] > 0.0:
 		var ridge := _crest(x, z)
 		var open := lerpf(0.10, 1.0, smoothstep(15.0, NEAR, road))    # valleys for the roads
-		h += w[MOUNTAINS] * (12.0 + hills * 18.0 + open * (260.0 * ridge * ridge + mid * 9.0 + small * 3.0) + rough * 0.18)
+		h += w[MOUNTAINS] * (12.0 + hills * 18.0 + open * (260.0 * ridge * ridge + mid * 9.0 + small * 3.0 - gullies(x, z, ridge, open)) + rough * 0.18)
 	if w[STEPPE] > 0.0:
 		h += w[STEPPE] * (hills * 26.0 + mid * 11.0 + small * 1.4 + rough * 0.07)
 	h -= _river_depth(w) * river(x, z)
@@ -297,6 +297,46 @@ func _crest(x: float, z: float) -> float:
 	var b := _ridge.get_noise_2d(x * 2.0 + 700.0, z * 2.0 - 300.0)
 	var c := _ridge.get_noise_2d(x * 4.0 - 500.0, z * 4.0 + 900.0)
 	return clampf(0.72 * (1.0 - sqrt(a * a + 0.0036)) + 0.20 * (1.0 - sqrt(b * b + 0.01)) + 0.08 * (1.0 - sqrt(c * c + 0.02)), 0.0, 1.0)
+
+
+## Depth in m of the gullies that water has cut into the slopes of the mountains: they run
+## straight down, wide ones a truck could hide in and rills between them that shake the
+## wheels. None on the crests and in the valleys, so there is still a smooth way up.
+func gullies(x: float, z: float, ridge: float, open: float) -> float:
+	const E := 5.0
+	var down := Vector2(_crest(x + E, z) - ridge, _crest(x, z + E) - ridge) / E
+	var steep := 520.0 * ridge * open * down.length()
+	var much := smoothstep(0.16, 0.50, steep)
+	if much <= 0.0:
+		return 0.0
+	var side := down.orthogonal().normalized()
+	var wide := _furrows(x, z, side, 24.0, 40.0, 5)
+	var rills := _furrows(x, z, side, 6.5, 13.0, 6)
+	# cut like a V with a rounded bed; the rills lie on the ribs, a big gully is swept clean
+	return much * (3.1 * maxf(0.0, 1.06 - sqrt(1.012 - wide)) + 0.55 * maxf(0.0, 1.06 - sqrt(1.02 - rills)) * (1.0 - 0.7 * wide))
+
+
+## 0 .. 1: furrows `width` m apart across `side`. Every corner of a grid has furrows of its
+## own through it; in between they run into each other and fork.
+func _furrows(x: float, z: float, side: Vector2, width: float, cell: float, salt: int) -> float:
+	var u := x / cell
+	var v := z / cell
+	var i := floori(u)
+	var j := floori(v)
+	var fu := u - i
+	var fv := v - j
+	var k := TAU / width
+	var sum := 0.0
+	for c in 4:
+		var du := c & 1
+		var dv := c >> 1
+		var a := fu - du
+		var b := fv - dv
+		var phase := float(hash(Vector3i(i + du, j + dv, _seed + salt)) & 1023) * 0.00614
+		var wa := 1.0 - absf(a)
+		var wb := 1.0 - absf(b)
+		sum += wa * wa * (3.0 - 2.0 * wa) * wb * wb * (3.0 - 2.0 * wb) * cos((a * side.x + b * side.y) * cell * k + phase)
+	return clampf(0.5 + 0.62 * sum, 0.0, 1.0)
 
 
 ## 1 in the bed of a dry river, 0 outside.
@@ -469,8 +509,10 @@ func surface_of(x: float, z: float, h: float, up: float, w: PackedFloat64Array, 
 			MOUNTAINS:
 				var stone := Surface.new()
 				_become(stone, SCREE)
-				_mix(stone, ROCK, maxf(steep, smoothstep(-0.1, 0.3, small)))
-				_mix(stone, SNOW, smoothstep(88.0, 122.0, h + 26.0 * small) * smoothstep(0.62, 0.78, up))
+				# scree and snow slide into the gullies, the ribs between are bare rock
+				var cut := gullies(x, z, _crest(x, z), lerpf(0.10, 1.0, smoothstep(15.0, NEAR, r.near)))
+				_mix(stone, ROCK, maxf(steep * (1.0 - 0.5 * smoothstep(0.5, 1.6, cut)), smoothstep(-0.1, 0.3, small + 0.16 - 0.45 * minf(cut, 1.5))))
+				_mix(stone, SNOW, smoothstep(88.0, 122.0, h + 18.0 * small + 20.0 * minf(cut, 2.0) - 6.0) * smoothstep(0.62, 0.78, up + 0.05 * minf(cut, 1.5)))
 				_over(out, stone, f)
 			STEPPE:
 				var grass := Surface.new()

@@ -1,14 +1,11 @@
 class_name Hud
 extends Control
-## The little that lies on the glass: a round map in the corner, a word when something
-## changes, and for those who want it (H) what every wheel is doing. Speed, revs and gear
-## stand in the world, see world_hud.gd, and on the dash, see gauges.gd.
-
-const MAP := 176.0            # px, the round map
+## The little that lies on the glass: a word when something changes, and for those who want
+## it (H) what every wheel is doing. Speed, revs and gear stand in the world, see
+## world_hud.gd, and on the dash, see gauges.gd; the way is on the navigator and the paper map.
 
 var sim: BuggySim
 var telemetry := false
-var small_map := true
 var busy := false             # the paper map covers everything
 var help := 0.0               # s the key list stays on screen
 var distance := 0.0
@@ -18,28 +15,12 @@ var _font := ThemeDB.fallback_font
 var _hint := 10.0             # s the line for beginners stays
 var _word := ""
 var _word_show := 0.0
-var _round := TextureRect.new()
 
 
-func _init(car: BuggySim, map: Texture2D) -> void:
+func _init(car: BuggySim) -> void:
 	sim = car
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_round.texture = map
-	_round.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_round.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	_round.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_round.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_round.offset_left = 26
-	_round.offset_right = 26 + MAP
-	_round.offset_top = -26 - MAP
-	_round.offset_bottom = -26
-	var m := ShaderMaterial.new()
-	m.shader = Shader.new()
-	m.shader.code = "shader_type canvas_item;\nvoid fragment() { vec2 p = vec2((UV.x - 0.5) * 0.655 + 0.5, UV.y * 0.873); vec4 c = texture(TEXTURE, p); float r = length(UV - 0.5) * 2.0; float w = fwidth(r); float a = 1.0 - smoothstep(1.0 - w * 1.5, 1.0, r); c.rgb = mix(c.rgb, vec3(0.93, 0.88, 0.78), smoothstep(0.965 - w, 0.965, r)); COLOR = vec4(c.rgb * (1.0 - 0.35 * smoothstep(0.6, 0.96, r)), a * mix(0.88, 0.95, smoothstep(0.9, 1.0, r))); }"
-	_round.material = m
-	_round.stretch_mode = TextureRect.STRETCH_SCALE
-	add_child(_round)
 
 
 var clean := false            # in the cabin the real gauges do the work
@@ -62,7 +43,6 @@ func update(dt: float) -> void:
 	_region_show = maxf(_region_show - dt, 0.0)
 	_hint = maxf(_hint - dt, 0.0)
 	_word_show = maxf(_word_show - dt, 0.0)
-	_round.visible = small_map and not clean and not busy
 	help = maxf(help - dt, 0.0)
 	queue_redraw()
 
@@ -127,7 +107,7 @@ func _wheels(at: Vector2) -> void:
 
 func _help(a: float) -> void:
 	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера", "В кабине: зажать мышь — осмотреться,", "      F — протереть визор",
-			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — бумажная карта, щелчок ставит цель", "K — круглая карта в углу", "N — следующая местность", "Геймпад: RT / LT, левый стик, A — ручник,", "      Back — настройка, крестовина вниз — карта"]
+			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — бумажная карта, щелчок ставит цель", "N — следующая местность, P — картинка: качество / скорость", "Геймпад: RT / LT, левый стик, A — ручник,", "      Back — настройка, крестовина вниз — карта"]
 	draw_rect(Rect2(20, 28, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
 	for i in lines.size():
 		_text(Vector2(32, 50 + i * 22), lines[i], 15, Color(1, 1, 1, a))

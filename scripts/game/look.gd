@@ -1,9 +1,25 @@
 class_name Look
 extends Node3D
-## Sun, sky, haze and the way the picture is finished.
+## Sun, sky, haze and the way the picture is finished. There are two kinds of picture,
+## quality and speed, and in both the resolution gives way by itself when the graphics chip
+## cannot keep up, so the ride stays smooth.
 
-const PIXELS := 1.25e6        # the 3D picture is drawn with about this many and scaled up to the window
+const NAMES := ["Качество", "Скорость"]
+const PIXELS := [1.25e6, 0.80e6]                   # the 3D picture is drawn with about this many and scaled up to the window
+const STEPS := [1.0, 0.82, 0.67, 0.55, 0.45]       # share of them, best first
+const BUDGET := 0.0158                             # s, all that a frame may take at 60 a second
 
+var mode := 0
+var step := 0
+var fixed := false            # the resolution stays where it is
+var gpu := 0.0                # s, what a frame costs the graphics chip, smoothed
+var _env: Environment
+var _sun: DirectionalLight3D
+var _calm := 0.0              # s that a finer picture would have fitted
+var _late := 0.0              # s that this one has been too much
+var _wait := 0.0              # s until the new resolution has settled
+var _patience := 3.0          # s before a finer picture is tried
+var _tried := false           # this one is a try
 
 const TO_SUN := Vector3(0.8066, 0.4067, 0.4289)     # 24 degrees high
 
@@ -30,6 +46,8 @@ func _ready() -> void:
 	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_QUALITY       # it does not change, so this is done once
 	var env := Environment.new()
+	_env = env
+	_sun = sun
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
@@ -65,10 +83,74 @@ func _ready() -> void:
 	var view := get_viewport()
 	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_METALFX_SPATIAL if OS.get_name() == "macOS" else Viewport.SCALING_3D_MODE_FSR
 	view.size_changed.connect(_fit)
+	RenderingServer.viewport_set_measure_render_time(view.get_viewport_rid(), true)
+	use(mode)
+
+
+## 0 quality, 1 speed.
+func use(kind: int) -> void:
+	mode = clampi(kind, 0, 1)
+	var fine := mode == 0
+	step = 0
+	_patience = 3.0
+	_settle()
+	if _env == null:
+		return
+	_env.ssao_enabled = fine
+	_env.volumetric_fog_enabled = fine
+	_env.fog_density = 0.00012 if fine else 0.00020          # the haze that the volume gave
+	_sun.directional_shadow_max_distance = 180.0 if fine else 110.0
+	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if fine else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	_sun.directional_shadow_split_1 = 0.07 if fine else 0.14
+	RenderingServer.directional_shadow_atlas_set_size(4096 if fine else 2048, true)
 	_fit()
+
+
+func _settle() -> void:
+	_calm = 0.0
+	_late = 0.0
+	_wait = 1.0
+
+
+## Every frame, dt in s. Down quickly, up slowly, and after a try that was too much it takes
+## longer until the next one, so the picture does not swing to and fro.
+func pace(dt: float) -> void:
+	var rid := get_viewport().get_viewport_rid()
+	var now := RenderingServer.viewport_get_measured_render_time_gpu(rid) * 0.001
+	watch(dt, now)
+
+
+func watch(dt: float, now: float) -> void:
+	if now > 0.0 and now < 1.0:
+		gpu = lerpf(gpu, now, 1.0 - exp(-minf(dt, 0.1) * 5.0)) if gpu > 0.0 else now
+	if fixed or gpu <= 0.0:
+		return
+	if _wait > 0.0:
+		_wait -= dt
+		return
+	if gpu > BUDGET:
+		_late += dt
+		_calm = 0.0
+	else:
+		_late = maxf(_late - dt, 0.0)
+		# what the next finer step would cost, with something to spare
+		var next: float = gpu * STEPS[step - 1] / STEPS[step] if step > 0 else 1.0
+		_calm = _calm + dt if next < BUDGET * 0.86 else 0.0
+	if _late > 0.6 and step < STEPS.size() - 1:
+		if _tried:
+			_patience = minf(_patience * 2.0, 60.0)
+			_tried = false
+		step += 1 if gpu < BUDGET * 1.35 or step == STEPS.size() - 2 else 2
+		_settle()
+		_fit()
+	elif _calm > _patience and step > 0:
+		step -= 1
+		_tried = true
+		_settle()
+		_fit()
 
 
 ## The same load at any window size: a big or retina window is drawn smaller and scaled up.
 func _fit() -> void:
 	var size := get_window().size
-	get_viewport().scaling_3d_scale = clampf(sqrt(PIXELS / maxf(size.x * size.y, 1.0)), 0.5, 1.0)
+	get_viewport().scaling_3d_scale = clampf(sqrt(PIXELS[mode] * STEPS[step] / maxf(size.x * size.y, 1.0)), 0.4, 1.0)

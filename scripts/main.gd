@@ -19,6 +19,9 @@ var paper: BigMap
 var signs: WorldHud
 var proving: Proving
 var goggles := ColorRect.new()
+var picture: Look
+var _kept := ConfigFile.new()       # what the player chose about the picture
+var _eye := CameraAttributesPractical.new()
 var camera: Camera3D
 var garage: Garage
 var setups_file := "user://setups.json"
@@ -60,7 +63,14 @@ func _ready() -> void:
 	sim.rebuild()
 	garage = Garage.new(sim, store)
 	garage.done.connect(_toggle_garage)
-	add_child(Look.new())
+	garage.look_wanted.connect(_use_picture)
+	picture = Look.new()
+	if not _auto:
+		_kept.load("user://picture.cfg")
+	picture.mode = int(OS.get_environment("DH_PIC")) if _auto else int(_kept.get_value("picture", "mode", 0))
+	picture.fixed = _auto and OS.get_environment("DH_PACE") == ""
+	add_child(picture)
+	garage.picture = picture
 	terrain = Terrain.new(field)
 	add_child(terrain)
 	relief = Relief.new(field)
@@ -78,6 +88,8 @@ func _ready() -> void:
 	add_child(sound)
 	camera = Camera3D.new()
 	camera.near = 0.1
+	_eye.dof_blur_near_distance = 0.16
+	_eye.dof_blur_near_transition = 0.12
 	camera.far = 7000.0
 	add_child(camera)
 	var layer := CanvasLayer.new()
@@ -95,7 +107,7 @@ func _ready() -> void:
 	view.gauges.mount(navigator.get_texture())
 	signs = WorldHud.new(sim, trip)
 	add_child(signs)
-	hud = Hud.new(sim, navigator.get_texture())
+	hud = Hud.new(sim)
 	layer.add_child(hud)
 	paper = BigMap.new(relief, trip, sim)
 	paper.carried.connect(_carry)
@@ -257,9 +269,10 @@ func _rebase(dx: float, dz: float) -> void:
 func _process(dt: float) -> void:
 	_time += dt
 	if garage.visible:
-		proving.frame(dt, camera, Vector2(Garage.PANEL / garage.size.x, Garage.LOW / garage.size.y))
+		proving.frame(dt, camera, Vector2(Garage.PANEL / garage.size.x, (Garage.LOW - Garage.HEAD) / garage.size.y))
 		sound.update(proving.now.sim, dt)
 		terrain.update(sim.world_x(), sim.world_z())
+		picture.pace(dt)
 		await _picture(dt)
 		return
 	view.draw(Engine.get_physics_interpolation_fraction())
@@ -272,7 +285,7 @@ func _process(dt: float) -> void:
 	hud.clean = cam_mode == 2
 	hud.busy = paper.visible
 	get_viewport().disable_3d = paper.visible        # nothing to draw behind the map
-	hud.dirty = cam_mode == 2 and maxf(view.driver.goggles, view.driver.clods) > 0.5
+	hud.dirty = cam_mode == 2 and view.driver.wiping < 0.0 and maxf(view.driver.goggles, view.driver.clods) > 0.5
 	hud.enter(WorldField.NAMES[field.region_at(sim.world_x(), sim.world_z())])
 	hud.update(dt)
 	var here := Vector2(sim.world_x(), sim.world_z())
@@ -285,7 +298,17 @@ func _process(dt: float) -> void:
 		relief.update(paper.sheet.middle, paper.sheet.size.length() * 0.5 * paper.sheet.metres, 5)
 	else:
 		relief.update(here, 4000.0, 1)
+	picture.pace(dt)
 	await _picture(dt)
+
+
+func _use_picture(kind: int) -> void:
+	picture.use(kind)
+	garage.refresh()
+	hud.say("Картинка: " + Look.NAMES[kind].to_lower())
+	if not _auto:
+		_kept.set_value("picture", "mode", kind)
+		_kept.save("user://picture.cfg")
 
 
 ## For the self-check: counts frames and saves the picture.
@@ -299,8 +322,8 @@ func _picture(dt: float) -> void:
 		_shot = ""
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(path)
-		print("SHOT %s  %.0f m, %.0f km/h, fps %.0f, worst frame %.0f ms, tiles %d (%.0f%% ready), coarse ground under the wheels in %d frames of %d" % [path, hud.distance, sim.vx * 3.6,
-				_frames / maxf(_time - 4.0, 0.01), _worst * 1000.0, terrain._tiles.size(), terrain.ready_ratio() * 100.0, _coarse, _frames])
+		print("SHOT %s  %.0f m, %.0f km/h, fps %.0f, worst frame %.0f ms, graphics %.1f ms at %.2f, tiles %d (%.0f%% ready), coarse ground under the wheels in %d frames of %d" % [path, hud.distance, sim.vx * 3.6,
+				_frames / maxf(_time - 4.0, 0.01), _worst * 1000.0, picture.gpu * 1000.0, get_viewport().scaling_3d_scale, terrain._tiles.size(), terrain.ready_ratio() * 100.0, _coarse, _frames])
 		get_tree().quit()
 
 
@@ -322,6 +345,7 @@ func _camera(dt: float) -> void:
 		view.driver.from_inside(inside)
 		goggles.visible = inside
 		camera.near = 0.03 if inside else 0.1
+		camera.attributes = _eye if inside else null
 		_level = view.driver.eyes().basis.get_rotation_quaternion()
 		_let_go()
 	if inside:
@@ -359,7 +383,7 @@ func _from_inside(dt: float) -> void:
 		_look = _look.lerp(stick * Vector2(2.4, 0.8), 1.0 - exp(-dt * 8.0))
 	elif not _dragging:
 		var rest := OS.get_environment("DH_LOOK").split_floats(",") if _auto else PackedFloat64Array()
-		if _auto and OS.get_environment("DH_WIPE") != "" and _time > float(OS.get_environment("DH_TIME")) - 0.42 and _shot != "":
+		if _auto and OS.get_environment("DH_WIPE") != "" and _time > float(OS.get_environment("DH_TIME")) - float(OS.get_environment("DH_WIPE")) and _shot != "":
 			view.driver.wipe()
 		_look = _look.lerp(Vector2(rest[0], rest[1]) if rest.size() == 2 else Vector2.ZERO, 1.0 - exp(-dt * 7.0))
 	var d := view.driver
@@ -378,7 +402,17 @@ func _from_inside(dt: float) -> void:
 	lens.set_shader_parameter("corners", d.corners)
 	lens.set_shader_parameter("smear", d.smear)
 	lens.set_shader_parameter("slip", d.slip())
-	lens.set_shader_parameter("wiped", smoothstep(0.12, 0.80, d.wiping) * 1.3 - 0.15 if d.wiping >= 0.0 else -1.0)
+	# what touches the goggles is too near for the eye to be sharp
+	d.muted = sound.muted
+	var near := d.near()
+	_eye.dof_blur_near_enabled = near > 0.01
+	_eye.dof_blur_amount = 0.10 * near
+	# the glass behind the finger tips is clean, from the right edge on
+	var front := 2.0
+	if d.wiping > 0.40 and d.wiping < 0.74:
+		var half := Driver.LENS * tan(deg_to_rad(camera.fov) * 0.5) * goggles.size.x / maxf(goggles.size.y, 1.0)
+		front = 0.5 + 0.5 * (d.rub().x + 0.022) / half
+	lens.set_shader_parameter("wiped", front)
 	lens.set_shader_parameter("aspect", goggles.size.x / maxf(goggles.size.y, 1.0))
 	var c := view.dust_color()
 	lens.set_shader_parameter("dust_color", Vector3(c.r, c.g, c.b))
@@ -482,10 +516,10 @@ func _keys(event: InputEvent) -> void:
 				sim.abs_on = not sim.abs_on
 				hud.say("ABS включена" if sim.abs_on else "ABS выключена")
 			KEY_H: hud.telemetry = not hud.telemetry
-			KEY_K: hud.small_map = not hud.small_map
 			KEY_V: sound.muted = not sound.muted
 			KEY_N: _next_region()
 			KEY_L: _toggle_map()
+			KEY_P: _use_picture(1 - picture.mode)
 			KEY_ESCAPE:
 				if garage.visible:
 					_toggle_garage()

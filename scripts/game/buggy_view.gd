@@ -733,7 +733,7 @@ func draw(f: float) -> void:
 	# the driver is thrown about in the belts, the whip bends much further
 	var l := _prev_loose.lerp(sim.loose, f)
 	_flag.rotation = Vector3(l.z * 4.5, 0, -l.x * 4.5)
-	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - WHEEL_TILT) * Basis(Vector3.UP, -sim.steer * 2.6)
+	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - WHEEL_TILT) * Basis(Vector3.UP, -sim.steer * Driver.RATIO)
 	_lever.rotation = Vector3(0.10 if sim.gear % 2 == 0 else -0.10, 0, 0.05 * (1.5 - ceilf(sim.gear * 0.5)))
 	for c in _cutters:
 		c.rotation.x = 0.35 * sim.handbrake

@@ -8,7 +8,7 @@ uniform float clods = 0.0;           // dirt thrown at the lens in lumps
 uniform float corners = 0.0;         // left in the corners after wiping
 uniform float smear = 0.0;           // streaks of the glove, they fade
 uniform vec2 slip = vec2(0.0);       // the goggles move on the face
-uniform float wiped = -1.0;          // the glove has cleaned the lens up to here, left to right
+uniform float wiped = 2.0;           // the glove has cleaned the lens from the right edge to here
 uniform vec3 dust_color = vec3(0.6, 0.45, 0.3);
 uniform vec2 sun = vec2(0.5, 0.2);   // on the screen
 uniform float glare = 0.0;           // 1 = looking into the sun
@@ -54,14 +54,17 @@ void fragment() {
 		float away = length(fract(g) - 0.30 - 0.40 * h.xy + torn * 0.42);
 		lumps = max(lumps, there * smoothstep(r, r * 0.45, away) * (0.55 + 0.45 * n0) * float[](0.62, 0.75, 0.85)[i]);
 	}
-	float streaks = smoothstep(0.42, 0.75, texture(grain, vec2(q.x * 0.3 + q.y * 0.25, q.y * 6.0 - q.x * 1.2)).r);
+	float streaks = smoothstep(0.42, 0.75, texture(grain, vec2(q.x * 0.22 + 0.1 * q.y, q.y * 5.0 - q.x * 0.9 + 0.5 * q.x * q.x)).r);
 	float left_over = smear;
-	if (wiped >= 0.0) {
-		float done = smoothstep(wiped + 0.04, wiped - 0.04, UV.x + 0.10 * (UV.y - 0.5));
+	if (wiped < 1.5) {
+		// four fingers side by side: their tips are not in line, between them a little stays
+		float tips = 0.020 * cos((UV.y - 0.42) * 7.0) + 0.006 * abs(sin(UV.y * 12.5)) + 0.012 * (n1 - 0.5);
+		float done = smoothstep(wiped + tips - 0.008, wiped + tips + 0.012, UV.x);
+		float reached = 1.0 - 0.85 * smoothstep(0.80, 0.98, abs(p.y));
 		left_over = mix(smear, max(dust, clods), done);
-		film *= 1.0 - done * 0.9;
-		specks *= 1.0 - done * 0.95;
-		lumps *= 1.0 - done * 0.95;
+		film *= 1.0 - done * 0.9 * reached;
+		specks *= 1.0 - done * 0.95 * reached;
+		lumps *= 1.0 - done * 0.95 * reached;
 	}
 	film += corners * smoothstep(0.62, 1.0, d) * (0.25 + 0.55 * n1);
 	film += left_over * streaks * 0.10;

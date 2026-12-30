@@ -59,7 +59,81 @@ func _go() -> void:
 	for i in 90:
 		man.live(1.0 / 60.0, 0.0)
 	check(man.goggles < 0.1 and man.clods < 0.1 and man.smear > 0.2, "wiping cleans it and leaves streaks")
+	_winding(man, sim, view)
+	_pace()
 	quit(1 if bad > 0 else 0)
+
+
+## Lock to lock and back: one hand always holds, a hand on the rim goes with it, and neither
+## arm is wound up further than an arm goes.
+func _winding(man: Driver, sim: BuggySim, view: BuggyView) -> void:
+	var loose := 0
+	var most := 0.0
+	var slid := 0.0
+	var let_go := 0
+	var off := 0.0
+	var before := [0.0, 0.0]
+	for i in 60 * 8:
+		var t := i / 60.0
+		var was := sim.steer
+		sim.steer = move_toward(was, [0.6, -0.6, 0.6, 0.0][int(t / 1.5) % 4] if t < 6.0 else 0.0, 1.6 / 60.0)
+		man.live(1.0 / 60.0, 0.0)
+		view.draw(1.0)
+		loose += int(man._free[0] >= 0.0 and man._free[1] >= 0.0)
+		for a in 2:
+			most = maxf(most, absf(man._at[a]))
+			if man._free[a] < 0.0:
+				# the fist sits on the rim, 155 mm from the middle of the wheel
+				var fist: Vector3 = man.wheel.transform.affine_inverse() * man._arms[a][1].position
+				off = maxf(off, absf(Vector2(fist.x, fist.z).length() - 0.155) + absf(fist.y))
+				if before[a] < 0.0 and absf(sim.steer - was) > 0.001 and absf(sim.steer) > 0.12:
+					slid += float(absf(man._at[a]) > 1.54)
+			elif before[a] < 0.0:
+				let_go += 1
+			before[a] = man._free[a]
+	check(let_go >= 6, "from lock to lock the hands take turns (%d new holds)" % let_go)
+	check(loose == 0, "one hand always holds the wheel")
+	check(off < 0.001, "the hands stay on the rim (%.1f mm off)" % (off * 1000.0))
+	check(most < 1.56 and slid < 30.0, "no arm is wound up (%.0f degrees at most, the rim slid for %d frames)" % [rad_to_deg(most), int(slid)])
+	check(absf(man._at[0]) < 0.05 and absf(man._at[1]) < 0.05, "driving straight they are back at nine and three o'clock")
+	# the visor: the open hand is in front of the eyes, the palm to the glass, and the hand comes back
+	man.wipe()
+	var near := 1.0
+	var flat := 0.0
+	for i in 100:
+		man.live(1.0 / 60.0, 0.0)
+		view.draw(1.0)
+		var hand: Glove = man._arms[0][1]
+		var tips: Vector3 = (man._body.transform * man._head.transform).affine_inverse() * (hand.transform * hand.pads()) - Driver.EYES
+		near = minf(near, absf(tips.z + Driver.LENS) + absf(tips.y)) if absf(tips.x) < 0.05 else near
+		flat = maxf(flat, hand.opened)
+	check(near < 0.03 and flat > 0.95, "wiping, the flat hand lies on the lens (%.0f mm away, %.0f%% open)" % [near * 1000.0, flat * 100.0])
+	check(man.wiping < 0.0 and man._arms[0][1].opened < 0.01, "and closes around the rim again")
+
+
+## The picture gives way when the graphics chip is late and comes back when it has time.
+func _pace() -> void:
+	var look := Look.new()
+	root.add_child(look)
+	look.fixed = false
+	var run := func(full: float, seconds: float) -> int:
+		var changes := 0
+		for i in int(seconds * 60.0):
+			var at := look.step
+			look.watch(1.0 / 60.0, full * Look.STEPS[look.step])
+			changes += int(look.step != at)
+		return changes
+	run.call(0.010, 5.0)
+	check(look.step == 0, "a light picture is drawn in full")
+	run.call(0.024, 8.0)
+	check(look.step > 0 and look.gpu < Look.BUDGET, "a heavy one gets coarser until it fits (step %d, %.1f ms)" % [look.step, look.gpu * 1000.0])
+	var swings: int = run.call(0.0215, 60.0)
+	check(swings <= 4, "and does not swing to and fro (%d changes in a minute)" % swings)
+	run.call(0.009, 90.0)
+	check(look.step == 0, "with time to spare it is fine again")
+	look.use(1)
+	check(not look._env.volumetric_fog_enabled and not look._env.ssao_enabled, "speed leaves out the costly things")
+	look.queue_free()
 
 
 func _swing(man: Driver, sim: BuggySim, felt: Callable) -> Dictionary:
