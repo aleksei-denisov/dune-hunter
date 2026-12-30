@@ -269,6 +269,42 @@ func coil(radius: float, wire: float, turns: float, drawn: float) -> void:
 			quad(q.map(func(x): return x[0]), q.map(func(x): return x[1]))
 
 
+## Cut long triangles until no edge is longer than `most`: what is to be bent needs points between
+## its ends. Neighbours cut their common edge in the same place, so no gaps open.
+func split(most: float) -> Parts:
+	var todo := range(_v.size() / 3)
+	while not todo.is_empty():
+		var t: int = todo.pop_back() * 3
+		var k := 0
+		var long := 0.0
+		for e in 3:
+			var l := _v[t + e].distance_squared_to(_v[t + (e + 1) % 3])
+			if l > long:
+				long = l
+				k = e
+		if long <= most * most:
+			continue
+		var a := t + k
+		var b := t + (k + 1) % 3
+		var c := t + (k + 2) % 3
+		var v := (_v[a] + _v[b]) * 0.5
+		var n := (_n[a] + _n[b]).normalized()
+		var col := _c[a].lerp(_c[b], 0.5)
+		# the new one takes middle, b, c; the old one keeps a, middle, c
+		_v.append_array([v, _v[b], _v[c]])
+		_n.append_array([n, _n[b], _n[c]])
+		_c.append_array([col, _c[b], _c[c]])
+		for i in 3:
+			_uv.append(_uv[t])
+			_uv2.append(_uv2[t])
+		_v[b] = v
+		_n[b] = n
+		_c[b] = col
+		todo.append(t / 3)
+		todo.append(_v.size() / 3 - 1)
+	return self
+
+
 func triangles() -> int:
 	return _v.size() / 3
 

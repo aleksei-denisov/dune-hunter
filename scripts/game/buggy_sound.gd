@@ -18,6 +18,8 @@ var _stop_wait := 0.0
 
 
 var hose := 0.0               # 1 while the buggy is washed
+var still := 0.0              # 1 while it is repaired
+var _burst_tyres := 0
 var struck := 0.0             # 1 while the jet beats on it, 0 past it
 
 
@@ -31,6 +33,10 @@ func _init() -> void:
 	_loops["jet"] = AudioStreamPlayer.new()
 	_loops["jet"].stream = _hiss()
 	add_child(_loops["jet"])
+	for k in [["leak", _made(_leak)], ["flap", _made(_flap)], ["scrape", _made(_scrape)], ["rattle", _made(_knocking)]]:
+		_loops[k[0]] = _own(k[1], true)
+	for k in [["crunch", _made(_crunch, 0.9)], ["bang", _made(_burst, 0.7)], ["nuts", _made(_nuts, 0.55)], ["hammer", _made(_hammer, 0.5)]]:
+		_shots[k[0]] = _own(k[1], false)
 	for n in ["impact", "shift", "vent"]:
 		_shots[n] = _player(n)
 	_shots["thud"] = _player("impact")
@@ -60,6 +66,85 @@ static func _hiss() -> AudioStreamWAV:
 	s.loop_mode = AudioStreamWAV.LOOP_FORWARD
 	s.loop_end = rate
 	return s
+
+
+func _own(what: AudioStreamWAV, loops: bool) -> AudioStreamPlayer:
+	var s := AudioStreamPlayer.new()
+	if loops:
+		what.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		what.loop_end = what.data.size() / 2
+	s.stream = what
+	s.volume_db = -80.0
+	add_child(s)
+	return s
+
+
+## Sounds of breaking are made here. how(t, noise, low noise) -> -1 .. 1, for `long` seconds.
+static func _made(how: Callable, long := 1.0) -> AudioStreamWAV:
+	var rate := 22050
+	var dice := RandomNumberGenerator.new()
+	dice.seed = 21
+	var n := int(rate * long)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var low := 0.0
+	for i in n:
+		var x := dice.randf_range(-1.0, 1.0)
+		low += (x - low) * 0.12
+		data.encode_s16(i * 2, int(clampf(how.call(float(i) / rate, x, low), -1.0, 1.0) * 30000.0))
+	var s := AudioStreamWAV.new()
+	s.format = AudioStreamWAV.FORMAT_16_BITS
+	s.mix_rate = rate
+	s.data = data
+	return s
+
+
+## Air out of a tyre.
+static func _leak(_t: float, x: float, low: float) -> float:
+	return (x - low * 1.6) * 0.45
+
+
+## A flat tyre: once round for every second, the speed of the loop follows the wheel.
+static func _flap(t: float, x: float, low: float) -> float:
+	var a := exp(-t * 16.0)
+	var b := exp(-fposmod(t - 0.46, 1.0) * 22.0) * 0.5
+	return (sin(t * TAU * 58.0) * 0.55 + low * 1.5 + x * 0.10) * (a + b)
+
+
+static func _scrape(t: float, x: float, low: float) -> float:
+	var ring := sin(t * TAU * 1130.0) * 0.12 + sin(t * TAU * 1690.0 + 2.0 * sin(t * TAU * 11.0)) * 0.10 + sin(t * TAU * 2740.0) * 0.06
+	return (x - low) * 0.32 * (0.7 + 0.3 * sin(t * TAU * 19.0)) + ring * (0.6 + 0.4 * sin(t * TAU * 7.0)) + low * 0.6
+
+
+## Worn bearings: ten knocks in the loop.
+static func _knocking(t: float, x: float, low: float) -> float:
+	var u := fmod(t, 0.1)
+	return (sin(u * TAU * 310.0) * 0.6 + sin(u * TAU * 870.0) * 0.25 + x * 0.12 + low * 0.4) * exp(-u * 70.0)
+
+
+## Pipes and brackets giving way.
+static func _crunch(t: float, x: float, low: float) -> float:
+	var v := 0.0
+	for k in [[0.0, 1.0, 187.0], [0.055, 0.7, 246.0], [0.13, 0.5, 163.0], [0.24, 0.35, 311.0]]:
+		if t >= k[0]:
+			var u: float = t - k[0]
+			v += k[1] * exp(-u * 13.0) * (sin(u * TAU * k[2]) * 0.40 + sin(u * TAU * k[2] * 2.71) * 0.24 + sin(u * TAU * k[2] * 5.18) * 0.13 + x * 0.30 * exp(-u * 20.0) + low)
+	return v * 0.75
+
+
+static func _burst(t: float, x: float, low: float) -> float:
+	return x * exp(-t * 38.0) * 0.8 + low * 2.4 * exp(-t * 10.0) + sin(t * TAU * 62.0) * 0.5 * exp(-t * 12.0)
+
+
+## An air driven nut runner.
+static func _nuts(t: float, x: float, low: float) -> float:
+	var u := fmod(t, 0.034)
+	var on := smoothstep(0.0, 0.03, t) * (1.0 - smoothstep(0.42, 0.52, t))
+	return ((sin(u * TAU * 1450.0) * 0.5 + sin(u * TAU * 3120.0) * 0.25) * exp(-u * 130.0) + (x - low) * 0.14 + sin(t * TAU * 236.0) * 0.10) * on
+
+
+static func _hammer(t: float, x: float, _low: float) -> float:
+	return (sin(t * TAU * 712.0) * 0.4 + sin(t * TAU * 1933.0) * 0.28 + sin(t * TAU * 3121.0) * 0.14) * exp(-t * 13.0) + x * 0.5 * exp(-t * 160.0)
 
 
 func _player(n: String) -> AudioStreamPlayer:
@@ -95,8 +180,10 @@ func update(sim: BuggySim, dt: float) -> void:
 	_rpm = lerpf(_rpm, clampf(sim.rpm, p.idle_rpm, p.redline + 100.0), 1.0 - exp(-dt * 30.0))
 	var rev := clampf((_rpm - p.idle_rpm) / (p.redline - p.idle_rpm), 0.0, 1.0)
 	var demand := sim.throttle * sim.tc_factor * (0.1 if sim.shifting() else 1.0)
-	var drive := demand * (0.22 + 0.26 * sqrt(rev)) * (1.0 - hose)
-	var coast := (0.14 + 0.11 * rev) * (1.0 - 0.7 * demand) * (1.0 - hose)      # off while it is washed
+	var alive := (1.0 - hose) * (1.0 - still) * (0.0 if sim.harm and sim.harm.is_dead() else 1.0)      # off while it is washed
+	var drive := demand * (0.22 + 0.26 * sqrt(rev)) * alive
+	var coast := (0.14 + 0.11 * rev) * (1.0 - 0.7 * demand) * alive
+	_wear(sim, rev, alive)
 	for i in 4:
 		var a: float = ANCHORS[i]
 		var w := 1.0
@@ -149,6 +236,39 @@ func update(sim: BuggySim, dt: float) -> void:
 		var blow := smoothstep(1.0, 7.0, sim.bottomed)
 		shot("thud", 0.16 + 0.5 * blow, 0.62 - 0.14 * blow)
 		_stop_wait = 0.18
+
+
+## Everything that is broken can be heard.
+func _wear(sim: BuggySim, rev: float, alive: float) -> void:
+	var h := sim.harm
+	if h == null or h.level == Damage.OFF:
+		for n in ["leak", "flap", "scrape", "rattle"]:
+			_loop(n, 0.0, 1.0)
+		return
+	var air := 0.0
+	var flap := 0.0
+	var turns := 0.0
+	for i in 4:
+		if h.foot[i] == Damage.WHOLE:
+			air = maxf(air, clampf(h.hole[i] * 4.0, 0.0, 1.0) * h.air[i])
+			var much := maxf(1.0 - h.air[i] * 1.4, 0.5 * h.rim[i]) if sim.grounded(i) else 0.0
+			if much > flap:
+				flap = much
+				turns = absf(sim.omega[i]) / TAU
+	_loop("leak", 0.22 * air * (1.0 - still), 0.9 + 0.2 * air)
+	_loop("flap", 0.55 * flap * smoothstep(0.3, 2.0, turns), turns)
+	_loop("scrape", 0.40 * h.scraped, 0.75 + sim.speed() / 60.0)
+	var sick := maxf(1.0 - h.pressure(), smoothstep(0.9, 0.3, h.engine))
+	_loop("rattle", 0.34 * sick * alive, (400.0 + 6000.0 * rev) / 60.0 / 20.0)
+	if h.bang > 0.06:
+		shot("crunch", clampf(0.18 + 0.8 * h.bang, 0.0, 0.9), 1.15 - 0.4 * clampf(h.bang, 0.0, 1.0))
+	h.bang = 0.0
+	var burst := 0
+	for i in 4:
+		burst += int(h.hole[i] > 0.3) + int(h.foot[i] != Damage.WHOLE)
+	if burst > _burst_tyres:
+		shot("bang", 0.8, 1.0)
+	_burst_tyres = burst
 
 
 func _exit_tree() -> void:

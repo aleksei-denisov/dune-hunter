@@ -21,6 +21,7 @@ var signs: WorldHud
 var weather := Weather.new()
 var proving: Proving
 var goggles := ColorRect.new()
+var cracks := Cracks.new()
 var glass: Lens                    # what sticks to them
 var _dry_glass: Shader
 var _wet_glass := Shader.new()     # the same with drops, needs a copy of the screen
@@ -71,17 +72,21 @@ func _ready() -> void:
 	var store := SetupStore.new(sim.p, Garage.keys(), setups_file if not _auto else "user://setups_auto.json", Garage.limits())
 	store.load_current(sim.p)
 	sim.rebuild()
+	sim.harm = Damage.new(Damage.OFF)
 	garage = Garage.new(sim, store)
 	garage.done.connect(_toggle_garage)
 	garage.look_wanted.connect(_use_picture)
 	garage.sky_wanted.connect(_use_sky)
 	garage.living_wanted.connect(_let_live)
 	garage.wash_wanted.connect(_wash)
+	garage.mend_wanted.connect(_mend)
+	garage.harm_wanted.connect(_use_harm)
 	picture = Look.new()
 	if not _auto:
 		_kept.load(picture_file)
 		if _kept.get_value("window", "full", false):
 			_fill_screen(true)
+	sim.harm.level = int(OS.get_environment("DH_HARM")) if _auto else clampi(int(_kept.get_value("damage", "level", Damage.REAL)), 0, 2)
 	picture.mode = int(OS.get_environment("DH_PIC")) if _auto else int(_kept.get_value("picture", "mode", 0))
 	picture.fixed = _auto and OS.get_environment("DH_PACE") == ""
 	picture.hour = float(OS.get_environment("DH_HOUR")) if OS.get_environment("DH_HOUR") != "" else float(_kept.get_value("sky", "hour", Look.AFTERNOON))
@@ -99,6 +104,8 @@ func _ready() -> void:
 	add_child(proving)
 	garage.proving = proving
 	view = BuggyView.new(sim)
+	view.harm = sim.harm
+	view.mended.connect(_repaired)
 	add_child(view)
 	trample = Trample.new(sim)
 	add_child(trample)
@@ -124,8 +131,10 @@ func _ready() -> void:
 	glass = Lens.new(view.grain)
 	add_child(glass)
 	view.washed.connect(glass.clean)
+	view.struck.connect(func(kind: int): sound.shot(["nuts", "hammer"][kind], 0.5, 1.0))
 	goggles.material = lens
 	goggles.hide()
+	layer.add_child(cracks)       # under the dirt
 	layer.add_child(goggles)
 	navigator = Navigator.new(relief, trip, sim)
 	add_child(navigator)
@@ -304,7 +313,10 @@ func _process(dt: float) -> void:
 	_keep_window()
 	if garage.visible:
 		var wet := view.washing >= 0.0
-		if proving.hold and not wet and view.dripped():
+		var mending := view.mending >= 0.0
+		garage.spanner.busy = mending
+		sound.still = move_toward(sound.still, float(mending), dt * 4.0)
+		if proving.hold and not wet and not mending and view.dripped():
 			proving.hold = false
 			proving.restart()
 		garage.hose.busy = wet
@@ -318,6 +330,8 @@ func _process(dt: float) -> void:
 		await _picture(dt)
 		return
 	sound.hose = 0.0
+	sound.still = 0.0
+	hud.report(sim.harm.news)
 	if not paper.visible:
 		picture.go_on(dt)
 	view.draw(Engine.get_physics_interpolation_fraction())
@@ -357,12 +371,46 @@ func _air(dt: float, vel: Vector3) -> void:
 
 ## The hose in the setup: the buggy stands still under it.
 func _wash() -> void:
+	if view.mending >= 0.0:
+		return
 	if view.washing >= 0.0:
 		view.wash()                # hurry up
 		return
 	proving.restart()
 	proving.hold = true
 	view.wash()
+
+
+## The spanner in the setup: up on the jack, and everything broken is replaced.
+func _mend() -> void:
+	if view.washing >= 0.0:
+		return
+	if view.mending < 0.0:
+		if sim.harm.is_whole():
+			garage._say("Чинить нечего: всё цело.")
+			return
+		proving.restart()
+		proving.hold = true
+	view.mend()
+
+
+func _repaired() -> void:
+	sim.harm.news.clear()
+	sim.rebuild()
+	proving.fit()
+	garage._say("Готово: багги как новый.")
+
+
+func _use_harm(level: int) -> void:
+	sim.harm.level = level
+	if level == Damage.OFF:
+		sim.harm.mend_all()
+		sim.rebuild()
+		view.wreck.clear()
+		proving.fit()
+	if not _auto:
+		_kept.set_value("damage", "level", level)
+		_kept.save(picture_file)
 
 
 ## Whether the weather and the hours go on by themselves.
@@ -436,6 +484,7 @@ func _camera(dt: float) -> void:
 		_was_inside = inside
 		view.driver.from_inside(inside)
 		goggles.visible = inside
+		cracks.visible = inside
 		camera.near = 0.03 if inside else 0.1
 		camera.attributes = _eye if inside else null
 		_level = view.driver.eyes().basis.get_rotation_quaternion()
@@ -492,6 +541,9 @@ func _from_inside(dt: float) -> void:
 	lens.shader = _wet_glass if Look.rain > 0.0 or d.water > 0.01 else _dry_glass
 	lens.set_shader_parameter("film", d.goggles)
 	lens.set_shader_parameter("slip", d.slip())
+	cracks.much = sim.harm.visor
+	cracks.slip = d.slip()
+	cracks.light = Look.day
 	# what touches the goggles is too near for the eye to be sharp
 	d.muted = sound.muted
 	var near := d.near()
@@ -599,6 +651,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _toggle_garage() -> void:
 	if garage.visible:
+		view.finish()
 		garage.shut(camera)
 		for n in [terrain, effects, signs, hud]:
 			n.visible = true
@@ -611,6 +664,7 @@ func _toggle_garage() -> void:
 	view.driver.from_inside(false)
 	_was_inside = false
 	goggles.hide()
+	cracks.hide()
 	for n in [terrain, effects, signs, hud]:
 		n.visible = false
 	get_viewport().disable_3d = false

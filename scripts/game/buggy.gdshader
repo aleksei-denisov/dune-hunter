@@ -18,6 +18,14 @@ uniform float crust = 0.0;           // 0 .. 1, mud or snow packed on, centimetr
 uniform vec3 crust_color = vec3(0.2, 0.12, 0.07);
 uniform float crust_wet = 1.0;       // fresh mud shines a little, snow and dry mud do not
 
+// damage: what lies around a dent is pushed in, and a tyre without air lies flat on the ground
+uniform vec4 dent_at[8];             // place on the buggy, how wide
+uniform vec4 dent_push[8];           // m, how hard 0 .. 1
+uniform int dents = 0;
+instance uniform float bends = 0.0;  // 1 = frame and skins
+instance uniform vec4 squash = vec4(0.0);     // ground below the wheel: its normal in the world, m from the hub; 0 = round
+
+varying float hurt;
 varying vec3 own;
 varying vec3 car;
 varying vec3 own_n;
@@ -51,6 +59,26 @@ void vertex() {
 	own_n = NORMAL;
 	straight = CUSTOM0;
 	car = (to_car * MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	hurt = 0.0;
+	if (bends > 0.5 && dents > 0) {
+		vec3 by = vec3(0.0);
+		for (int i = 0; i < dents; i++) {
+			float w = 1.0 - smoothstep(0.10, 1.0, distance(car, dent_at[i].xyz) / dent_at[i].w);
+			by += dent_push[i].xyz * w;
+			hurt = max(hurt, w * dent_push[i].w);
+		}
+		// bent metal is not smooth
+		vec3 p = car * 11.0;
+		by += vec3(sin(p.y + 1.3 * sin(p.z)), sin(p.z + 1.7 * sin(p.x)), sin(p.x + 1.1 * sin(p.y))) * 0.009 * hurt;
+		VERTEX += by;
+	}
+	if (squash.w > 0.0) {
+		vec3 n = transpose(mat3(MODEL_MATRIX)) * squash.xyz;
+		float down = -dot(VERTEX, n);
+		float over = max(down - squash.w, 0.0);
+		VERTEX += n * over;
+		VERTEX.x += sign(VERTEX.x) * (0.45 * over + 0.030 * smoothstep(squash.w - 0.13, squash.w - 0.01, down));
+	}
 	up_n = normalize(MODEL_NORMAL_MATRIX * NORMAL);
 	if (crust > 0.01) {
 		// lumpy, and the same on both sides of an edge
@@ -138,6 +166,16 @@ void fragment() {
 		NORMAL = normalize(creased - sun * max(turned - most, 0.0));
 		// fibres stand up and catch the light along the outline
 		col += (woven + knit) * (col * 0.8 + 0.010) * pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	}
+
+	if (hurt > 0.02) {                   // scraped along the ground: bare metal in the paint, creases
+		float line = texture(grain, q * vec2(0.9, 13.0) + 0.21).r;
+		float bare = smoothstep(0.66 - 0.17 * hurt, 0.72 - 0.17 * hurt, 0.6 * line + 0.4 * coarse);
+		vec2 g = vec2(texture(grain, q * 1.9 + vec2(0.015, 0.0)).r - texture(grain, q * 1.9).r, texture(grain, q * 1.9 + vec2(0.0, 0.015)).r - texture(grain, q * 1.9).r) * 3.6 * hurt;
+		NORMAL = normalize(NORMAL - (a.x > a.y && a.x > a.z ? ez * g.x + ey * g.y : (a.y > a.z ? ex * g.x + ez * g.y : ex * g.x + ey * g.y)));
+		col = mix(col, vec3(0.30, 0.29, 0.28) * (0.6 + 0.7 * fine), bare);
+		metal = mix(metal, 0.75, bare);
+		rough = mix(rough, 0.48, bare);
 	}
 
 	float up = normalize(up_n).y * (FRONT_FACING ? 1.0 : -1.0);

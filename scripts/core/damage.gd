@@ -1,0 +1,471 @@
+class_name Damage
+extends RefCounted
+## What is broken on the buggy, and what that does to the drive.
+##
+## The simulation says after every tick how hard each wheel, strut, half shaft and point of the
+## frame was hit; here it turns into bent arms, blown shock absorbers, flat tyres, lost wheels,
+## a leaking engine and dents. All of it goes back into the same physics: a bent arm makes the
+## wheel point elsewhere, a flat tyre is a softer spring with less grip, and so on.
+## Nothing is left to chance: the same blow does the same damage.
+##
+## Wheels: 0 FL, 1 FR, 2 RL, 3 RR. Places on the body: x right, y up from the belly, z back from
+## the centre of gravity.
+
+enum {OFF, GENTLE, REAL}
+enum {WHOLE, BARE, NONE}      # a wheel with its tyre, only the rim, nothing at all
+const LEVELS := ["Нет", "Щадящие", "Реалистичные"]
+const WHEELS := ["переднее левое", "переднее правое", "заднее левое", "заднее правое"]
+const SPARE := [1.0, 1.55, 1.0]          # how much more everything takes
+
+# Where things begin to give
+const ARM_FROM := 45000.0      # N at the wheel, the part along the ground counts more
+const ARM_SPAN := 48000.0      # N more and the arm is torn off
+const KICK := 1.6
+const SHOCK_FROM := 6.0        # m/s into the bump stop
+const SHOCK_SPAN := 6.0
+const PINCH := 0.158           # m the tyre is pressed in when the rim cuts it on hard ground
+const SHAFT := 2600.0          # Nm a half shaft carries for ever
+const FRAME_FROM := 3.2        # m/s of a point of the frame into the ground
+const FRAME_SPAN := 9.0
+const HOT := 150.0             # °C of the oil, the lamp comes on
+const SEIZES := 178.0
+const DENTS := 8
+
+## A dent: what lies around `at` is pushed by `push`.
+class Dent extends RefCounted:
+	var at := Vector3.ZERO
+	var push := Vector3.ZERO
+	var wide := 0.4
+
+var level := REAL
+var frozen := false           # on the proving ground: it drives as it is, nothing gets worse
+var hits := []                # for tests: [what, where, how hard]
+
+# --- wheels ---
+var arm := PackedFloat64Array([0, 0, 0, 0])       # 0 straight .. 1 torn off
+var toe := PackedFloat64Array([0, 0, 0, 0])       # rad, positive to the right
+var camber := PackedFloat64Array([0, 0, 0, 0])    # rad, for the eye, positive = the top leans to the right
+var shock := PackedFloat64Array([1, 1, 1, 1])     # damping that is left
+var weeps := PackedFloat64Array([0, 0, 0, 0])     # of it lost per second
+var air := PackedFloat64Array([1, 1, 1, 1])       # in the tyre
+var hole := PackedFloat64Array([0, 0, 0, 0])      # of it lost per second
+var tread := PackedFloat64Array([1, 1, 1, 1])     # driven flat, a tyre comes to pieces
+var rim := PackedFloat64Array([0, 0, 0, 0])       # out of true
+var foot := PackedInt32Array([WHOLE, WHOLE, WHOLE, WHOLE])
+var shaft := PackedFloat64Array([1, 1, 1, 1])     # 0 = broken
+
+# --- engine ---
+var oil := 1.0
+var drip := 0.0               # of it lost per second
+var fan := 1.0                # cooling that is left
+var heat := 80.0              # °C
+var engine := 1.0             # 0 = seized
+
+# --- body ---
+var dents: Array[Dent] = []
+var lost := {}                # parts that have come off: lamp_l, lamp_r, bar, plate_l, plate_r, bumper, flag
+var loose := {}               # how much each of them has had
+var visor := 0.0              # cracks
+var scraped := 0.0            # 0 .. 1, metal on hard ground now
+var news: Array[String] = []  # to tell the driver
+var bang := 0.0               # the hardest blow since the sound asked last
+var serial := 0               # changes when something changes for the eye
+
+var _peak := []               # per wheel: what this very blow has done so far
+var _rest := PackedFloat64Array([0, 0, 0, 0])     # s since the last hard moment of a wheel
+var _felt := PackedFloat64Array()                 # the same for the points of the frame
+var _calm := PackedFloat64Array()
+var _told := {}
+
+
+func _init(how := REAL) -> void:
+	level = how
+	for i in 4:
+		_peak.append({"arm": 0.0, "shock": 0.0, "pinch": 0.0})
+
+
+func copy() -> Damage:
+	var d := Damage.new(level)
+	for k in ["arm", "toe", "camber", "shock", "weeps", "air", "hole", "tread", "rim", "foot", "shaft"]:
+		d.set(k, get(k).duplicate())
+	for k in ["oil", "drip", "fan", "heat", "engine", "visor"]:
+		d.set(k, get(k))
+	d.dents = dents.duplicate()
+	d.lost = lost.duplicate()
+	d.frozen = true
+	return d
+
+
+# --- what it does to the drive --------------------------------------------------
+
+func grip(i: int) -> float:
+	match foot[i]:
+		BARE:
+			return 0.55
+		NONE:
+			return 0.40
+	return lerpf(0.78, 1.0, air[i]) * (1.0 - 0.10 * rim[i])
+
+
+## How much more a tyre has to slip before it holds: without air it squirms.
+func squirm(i: int) -> float:
+	return lerpf(1.9, 1.0, air[i]) if foot[i] == WHOLE else 1.2
+
+
+## Added rolling resistance.
+func drag(i: int, soft: float) -> float:
+	match foot[i]:
+		BARE:
+			return 0.08 + 0.14 * soft
+		NONE:
+			return 0.34 + 0.25 * soft
+	return 0.11 * (1.0 - air[i])
+
+
+## Where a wheel points, rad, positive to the right: the bent arm, and a flat front tyre drags its
+## wheel back as far as the play in the rods allows.
+func aim(i: int) -> float:
+	var out := -1.0 if i % 2 == 0 else 1.0
+	return toe[i] + (out * 0.028 * (1.0 - air[i]) if i < 2 and foot[i] == WHOLE else 0.0)
+
+
+func is_cut(i: int) -> bool:
+	return shaft[i] <= 0.0
+
+
+func is_dead() -> bool:
+	return engine <= 0.0
+
+
+## What is left of the oil pressure.
+func pressure() -> float:
+	return smoothstep(0.06, 0.45, oil)
+
+
+## Share of its power the engine still makes.
+func power() -> float:
+	if engine <= 0.0:
+		return 0.0
+	return lerpf(0.35, 1.0, smoothstep(0.0, 0.9, engine)) * (1.0 - 0.45 * smoothstep(HOT, HOT + 45.0, heat))
+
+
+func pull(torque: float) -> float:
+	return torque * power() if torque > 0.0 else torque
+
+
+# --- what happens to it -----------------------------------------------------------
+
+func _say(key: String, text: String) -> void:
+	if not _told.has(key):
+		_told[key] = true
+		news.append(text)
+
+
+func live(car: BuggySim, dt: float) -> void:
+	scraped = 0.0
+	if level == OFF or frozen:
+		return
+	if hits.size() > 200:
+		hits = hits.slice(100)
+	_run_engine(car, dt)
+	var spare: float = SPARE[level]
+	var fast := car.speed()
+	for i in 4:
+		air[i] = maxf(air[i] - hole[i] * dt, 0.0)
+		shock[i] = maxf(shock[i] - weeps[i] * dt, 0.0)
+		_wheel(car, i, dt, spare)
+		if foot[i] == WHOLE and air[i] < 0.12 and car.grounded(i) and level == REAL:
+			tread[i] -= absf(car.omega[i]) * car.radius[i] * dt / 3500.0 * (1.0 + fast / 12.0)
+			if tread[i] <= 0.0:
+				foot[i] = BARE
+				serial += 1
+				_say("bare%d" % i, "Шину разорвало: %s" % WHEELS[i])
+				car.rebuild()
+		if foot[i] != WHOLE and car.grounded(i):
+			scraped = maxf(scraped, _hard(car, i) * smoothstep(1.0, 12.0, fast))
+	_body(car, dt, spare)
+
+
+## 1 on rock and asphalt, less where the ground gives.
+static func _hard(car: BuggySim, i: int) -> float:
+	return 1.0 - clampf((car.surfaces[i].roll - 0.4) / 0.6, 0.0, 1.0)
+
+
+func _wheel(car: BuggySim, i: int, dt: float, spare: float) -> void:
+	var had: Dictionary = _peak[i]
+	_rest[i] += dt
+	if car.jolt[i] > 14000.0 or car.slam[i] > 1.5:
+		_rest[i] = 0.0
+	elif _rest[i] > 0.12:
+		had.arm = 0.0
+		had.shock = 0.0
+		had.pinch = 0.0
+	# the arm: a blow against the wheel from the front bends it sooner than one from below
+	var force := car.jolt[i] + KICK * car.kick[i]
+	var bend := pow(maxf(force / spare - ARM_FROM, 0.0) / ARM_SPAN, 1.25)
+	bend = maxf(bend, maxf(car.slam[i] / spare - 9.0, 0.0) / 18.0)
+	if bend > had.arm:
+		strain(car, i, bend - had.arm, car.kick[i] > 0.35 * car.jolt[i])
+		had.arm = bend
+	var blow := maxf(car.slam[i] / spare - SHOCK_FROM, 0.0) / SHOCK_SPAN
+	if blow > had.shock:
+		var by: float = blow - had.shock
+		had.shock = blow
+		hits.append(["shock", i, blow])
+		bang = maxf(bang, by * 0.7)
+		weeps[i] += 0.006 * by
+		shock[i] = maxf(shock[i] - 0.85 * by, 0.0)
+		serial += 1
+		if blow > 0.12:
+			_say("shock%d" % i, "Течёт амортизатор: %s" % WHEELS[i])
+	if foot[i] == WHOLE and air[i] > 0.0:
+		# the rim cuts the tyre on what does not give: rock, asphalt, a stone in the sand
+		var firm := maxf(_hard(car, i), smoothstep(11000.0, 24000.0, car.kick[i]))
+		var cut := maxf(car.crush[i] / lerpf(1.0, spare, 0.4) - PINCH, 0.0) / 0.05 * firm
+		if cut > had.pinch:
+			var by: float = cut - had.pinch
+			had.pinch = cut
+			hits.append(["tyre", i, cut])
+			rim[i] = minf(rim[i] + 0.45 * by, 1.0)
+			serial += 1
+			if cut > 0.25:
+				hole[i] = minf(hole[i] + 0.02 + 0.45 * by * by, 1.5)
+				_say("tyre%d" % i, "Прокол: %s" % WHEELS[i])
+	# the half shaft tires above what it is made for
+	if shaft[i] > 0.0 and car.twist[i] > SHAFT * spare:
+		shaft[i] -= dt * 60.0 * pow(car.twist[i] / (SHAFT * spare) - 1.0, 2.0) * (1.0 if level == REAL else 0.35)
+		if shaft[i] <= 0.0:
+			shaft[i] = 0.0
+			hits.append(["shaft", i, car.twist[i]])
+			bang = 1.0
+			serial += 1
+			_say("shaft%d" % i, "Лопнула полуось: %s" % WHEELS[i])
+
+
+## Bend the arm of a wheel by a share of what it takes to tear it off.
+func strain(car: BuggySim, i: int, by: float, from_front := true) -> void:
+	if foot[i] == NONE or by <= 0.0:
+		return
+	arm[i] += by
+	bang = maxf(bang, by * 1.5)
+	hits.append(["arm", i, by])
+	var out := -1.0 if i % 2 == 0 else 1.0
+	# hit from the front the wheel turns out, pushed up from below it turns in
+	toe[i] = clampf(toe[i] + (out if from_front else -out) * by * (0.20 if i < 2 else 0.11), -0.20, 0.20)
+	camber[i] = clampf(camber[i] - out * by * 0.42, -0.34, 0.34)
+	rim[i] = minf(rim[i] + 0.5 * by, 1.0)
+	serial += 1
+	if arm[i] > 0.10:
+		_say("arm%d" % i, "Погнут рычаг: %s" % WHEELS[i])
+	if arm[i] >= 1.0:
+		if level == REAL:
+			foot[i] = NONE
+			shaft[i] = 0.0
+			shock[i] = minf(shock[i], 0.1)
+			news.erase("Погнут рычаг: %s" % WHEELS[i])
+			_say("off%d" % i, "Оторвало колесо: %s" % WHEELS[i])
+			car.rebuild()
+		arm[i] = 1.0
+
+
+func _run_engine(car: BuggySim, dt: float) -> void:
+	if engine <= 0.0:
+		heat = lerpf(heat, 25.0, 1.0 - exp(-dt / 400.0))
+		return
+	var rev := clampf(car.rpm / car.p.redline, 0.0, 1.1)
+	var work := car.throttle * rev
+	oil = maxf(oil - drip * dt * (0.35 + 0.65 * rev), 0.0)
+	# air-cooled: the fan does most of it, the wind helps
+	var cool := fan * (0.78 + 0.22 * smoothstep(2.0, 20.0, car.speed()))
+	var hot := 20.0 + (42.0 + 48.0 * work) * (1.0 + 0.9 * (1.0 - pressure())) / maxf(cool, 0.1)
+	heat = lerpf(heat, hot, 1.0 - exp(-dt / 55.0))
+	if heat > HOT:
+		_say("hot", "Мотор перегрелся: сбрось газ")
+	if frozen:
+		return
+	var wear := maxf(heat - SEIZES, 0.0) / 1500.0 + 0.022 * (1.0 - pressure()) * rev
+	engine = maxf(engine - wear * dt, 0.0 if level == REAL else 0.4)
+	if engine <= 0.0:
+		serial += 1
+		_say("dead", "Мотор заклинило")
+
+
+## Points of the frame, see BuggySim.rebuild(): left then right nose, belly, belly behind, engine
+## guard, side, roof, roof behind; then the outside of each wheel.
+func _body(car: BuggySim, dt: float, spare: float) -> void:
+	var n := car.knock.size()
+	if _felt.size() != n:
+		_felt.resize(n)
+		_calm.resize(n)
+	var give := (_hard(car, 0) + _hard(car, 1) + _hard(car, 2) + _hard(car, 3)) * 0.25
+	for j in n:
+		_calm[j] += dt
+		if car.knock[j] > 0.3:
+			_calm[j] = 0.0
+			if car.frame_contact > 0.0:
+				scraped = maxf(scraped, give * smoothstep(1.0, 12.0, car.speed()))
+		elif _calm[j] > 0.15:
+			_felt[j] = 0.0
+		var e := maxf(car.knock[j] / spare - FRAME_FROM, 0.0) / FRAME_SPAN * lerpf(0.75, 1.0, give)
+		if e <= _felt[j]:
+			continue
+		var by := e - _felt[j]
+		_felt[j] = e
+		hits.append(["frame", j, e])
+		bang = maxf(bang, by * 2.0)
+		if j >= 14:
+			if car.basis.y.y < 0.6:        # rolling over its wheels
+				strain(car, j - 14, 0.5 * by, false)
+			continue
+		_dent(car, j, by)
+		_shake_off(car, j, by)
+
+
+func _dent(car: BuggySim, j: int, by: float) -> void:
+	var at: Vector3 = car._frame_points[j] - Vector3(0, car.p.clearance - car.p.cg_height + 0.04, 0)
+	var push: Vector3 = (car._frame_n[j] * car.basis) * (0.30 * by)
+	var here: Dent = null
+	for d in dents:
+		if d.at.distance_to(at) < 0.30:
+			here = d
+	if here == null:
+		if dents.size() >= DENTS:
+			return
+		here = Dent.new()
+		here.at = at
+		here.wide = 0.50 if j % 7 > 3 else 0.42
+		dents.append(here)
+	here.push = (here.push + push).limit_length(0.15)
+	serial += 1
+
+
+func _hurt(part: String, by: float, text := "") -> void:
+	loose[part] = float(loose.get(part, 0.0)) + by
+	if loose[part] >= 1.0 and not lost.has(part):
+		lost[part] = true
+		serial += 1
+		if text != "":
+			_say(part, text)
+
+
+func _shake_off(car: BuggySim, j: int, by: float) -> void:
+	var side := "l" if j < 7 else "r"
+	var fr := 0 if j < 7 else 1
+	match j % 7:
+		0:       # nose
+			_hurt("bumper", 2.0 * by)
+			_hurt("lamp_" + side, 4.0 * by, "Разбита фара")
+			strain(car, fr, 0.15 * by)
+		1:
+			strain(car, fr, 0.10 * by)
+		2, 3:    # under the engine
+			drip = minf(drip + 0.016 * maxf(by - 0.12, 0.0), 0.05)
+			if drip > 0.0015:
+				_say("oil", "Пробит картер: уходит масло")
+			if j % 7 == 3:
+				fan = maxf(fan - 0.35 * by, 0.25)
+		4:
+			_hurt("plate_" + side, 4.0 * by)
+		5:
+			_hurt("bar", 3.5 * by, "Разбита люстра на крыше")
+			_hurt("flag", 5.0 * by)
+			_hurt("lamp_" + side, 1.0 * by, "Разбита фара")
+			visor = minf(visor + 1.6 * by, 1.0)
+		6:
+			_hurt("flag", 5.0 * by)
+			_hurt("bar", 1.0 * by, "Разбита люстра на крыше")
+			fan = maxf(fan - 0.9 * by, 0.25)
+			visor = minf(visor + 1.0 * by, 1.0)
+
+
+# --- repair -------------------------------------------------------------------------
+
+func is_whole() -> bool:
+	return jobs().is_empty()
+
+
+## What there is to repair, in the order of the work: wheels by their number, then the rest.
+func jobs() -> Array[String]:
+	var out: Array[String] = []
+	for i in 4:
+		if foot[i] != WHOLE or air[i] < 0.99 or hole[i] > 0.0 or arm[i] > 0.01 or rim[i] > 0.02 or shock[i] < 0.98 or weeps[i] > 0.0 or shaft[i] < 0.9:
+			out.append("wheel%d" % i)
+	if oil < 0.97 or drip > 0.0 or fan < 0.98 or engine < 0.98:
+		out.append("engine")
+	if not dents.is_empty() or not lost.is_empty() or visor > 0.0:
+		out.append("body")
+	return out
+
+
+## One of jobs() is done. The simulation has to be rebuilt afterwards.
+func mend(job: String) -> void:
+	if job.begins_with("wheel"):
+		var i := int(job.right(1))
+		for a in [arm, toe, camber, weeps, hole, rim]:
+			a[i] = 0.0
+		for a in [shock, air, tread, shaft]:
+			a[i] = 1.0
+		foot[i] = WHOLE
+		for k in ["arm", "shock", "tyre", "bare", "off", "shaft"]:
+			_told.erase("%s%d" % [k, i])
+	elif job == "engine":
+		oil = 1.0
+		drip = 0.0
+		fan = 1.0
+		engine = 1.0
+		heat = minf(heat, 90.0)
+		for k in ["oil", "hot", "dead"]:
+			_told.erase(k)
+	else:
+		dents.clear()
+		for k in lost:
+			_told.erase(k)
+		lost.clear()
+		loose.clear()
+		visor = 0.0
+	serial += 1
+
+
+func mend_all() -> void:
+	for j in jobs():
+		mend(j)
+	loose.clear()
+	news.clear()
+
+
+## For the inspection sheet: [what, how bad 0 .. 1, wheel or -1].
+func report() -> Array:
+	var out := []
+	for i in 4:
+		if foot[i] == NONE:
+			out.append(["нет колеса", 1.0, i])
+			continue
+		if foot[i] == BARE:
+			out.append(["нет шины", 1.0, i])
+		elif air[i] < 0.99:
+			out.append(["спущено" if air[i] < 0.3 else "травит, %d%%" % roundi(air[i] * 100.0), 1.0 - 0.6 * air[i], i])
+		if arm[i] > 0.02:
+			out.append(["гнутый рычаг", clampf(arm[i] * 1.6, 0.2, 1.0), i])
+		if shock[i] < 0.95 or weeps[i] > 0.0:
+			out.append(["амортизатор %d%%" % roundi(shock[i] * 100.0), 1.0 - shock[i] * 0.8, i])
+		if shaft[i] <= 0.0:
+			out.append(["полуось лопнула", 1.0, i])
+		elif shaft[i] < 0.7:
+			out.append(["полуось устала", 0.5, i])
+		if rim[i] > 0.15 and foot[i] == WHOLE and arm[i] <= 0.02:
+			out.append(["диск бьёт", 0.3, i])
+	if engine <= 0.0:
+		out.append(["мотор заклинило", 1.0, -1])
+	elif engine < 0.95:
+		out.append(["мотор изношен, %d%%" % roundi(engine * 100.0), 1.0 - engine, -1])
+	if drip > 0.0 or oil < 0.95:
+		out.append(["масла %d%%" % roundi(oil * 100.0), 1.0 - 0.8 * oil, -1])
+	if fan < 0.95:
+		out.append(["обдув %d%%" % roundi(fan * 100.0), 1.0 - fan, -1])
+	if visor > 0.05:
+		out.append(["визор треснул", visor, -1])
+	if not dents.is_empty():
+		out.append(["рама помята", 0.4, -1])
+	if not lost.is_empty():
+		out.append(["потеряно деталей: %d" % lost.size(), 0.4, -1])
+	return out

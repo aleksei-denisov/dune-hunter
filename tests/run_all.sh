@@ -21,6 +21,10 @@ for g in hills hold ground stones; do
 	"$GODOT" --headless --path . --script res://tests/stability_tests.gd -- $g > "$out/stability_$g" 2>&1 &
 	pids="$pids $!"
 done
+for g in blows drive engine levels; do
+	"$GODOT" --headless --path . --script res://tests/damage_tests.gd -- $g > "$out/damage_$g" 2>&1 &
+	pids="$pids $!"
+done
 "$GODOT" --headless --fixed-fps 60 --path . --script res://tests/game_check.gd > "$out/game" 2>&1 &
 pids="$pids $!"
 bad=0

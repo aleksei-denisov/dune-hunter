@@ -190,6 +190,27 @@ func _run() -> void:
 	main.garage.wash_wanted.emit()
 	await wait(420)
 	check(main.view.driver.visible and main.view.crust == 0.0 and main.view.dust == 0.0 and main.view.driver.caked == 0.0 and main.view.clods.held == 0 and not main.proving.hold, "washed: paint, wheels and visor are clean")
+	# broken, and repaired with the spanner
+	var harm: Damage = main.sim.harm
+	main.garage.harm_wanted.emit(Damage.REAL)
+	harm.strain(main.sim, 1, 1.2)
+	harm._shake_off(main.sim, 0, 1.0)
+	harm.visor = 0.5
+	harm.serial += 1
+	main.proving.fit()
+	await wait(5)
+	check(not main.view._rims[1].visible and main.proving.now.sim.harm.foot[1] == Damage.NONE, "a lost wheel is missing on the test track too")
+	await tap(KEY_R)
+	await wait(90)
+	check(main.view.mending > 0.0 and main.proving.hold and not main.view.driver.visible and main.garage.spanner.busy, "R in the setup: up on the jack")
+	await tap(KEY_R)
+	await wait(300)
+	check(harm.is_whole() and main.view.mending < 0.0 and main.view._rims[1].visible and main.view._off.is_empty() and main.view.driver.visible and not main.proving.hold, "repaired: every wheel and part is back")
+	check(main.sim.radius[1] > 0.3 and main.proving.now.sim.harm == null or main.proving.now.sim.harm.is_whole(), "and it drives on whole wheels")
+	harm.strain(main.sim, 0, 0.5)
+	main.garage.harm_wanted.emit(Damage.OFF)
+	await wait(3)
+	check(harm.is_whole() and harm.level == Damage.OFF, "damage switched off: whole at once")
 	main.garage.living_wanted.emit(true, 2)
 	await tap(KEY_TAB)
 	var sky: Look = main.picture

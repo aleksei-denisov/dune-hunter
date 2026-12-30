@@ -45,7 +45,7 @@ func open(view: BuggyView, before: BuggyParams) -> void:
 		_copy_shape()
 	show()
 	compare(before)
-	now = Bench.Run.new(kind, _game.p, _game)
+	now = _run(_game.p)
 	_wire(now.sim)
 	drive(kind)
 
@@ -66,8 +66,29 @@ func _wire(car: BuggySim) -> void:
 	_view.snap()
 
 
+## It drives here as broken as it is, but nothing gets worse.
+func _run(p: BuggyParams) -> Bench.Run:
+	var run := Bench.Run.new(kind, p, _game)
+	if _game.harm and not _game.harm.is_whole():
+		run.sim.harm = _game.harm.copy()
+		run.sim.rebuild()
+		run.restart()
+	return run
+
+
+## The damage of the player's buggy has changed.
+func fit() -> void:
+	if now == null:
+		return
+	now = _run(_game.p)
+	_wire(now.sim)
+	if was:
+		was = _run(was.sim.p)
+	restart()
+
+
 func compare(before: BuggyParams) -> void:
-	was = Bench.Run.new(kind, before, _game) if before else null
+	was = _run(before) if before else null
 	_shadow.visible = was != null
 	if now:
 		restart()
@@ -81,10 +102,10 @@ func drive(what: String) -> void:
 	if not _grounds.has(what):
 		_grounds[what] = _lay(Bench.Track.new(what))
 		add_child(_grounds[what])
-	now = Bench.Run.new(what, _game.p, _game)
+	now = _run(_game.p)
 	_wire(now.sim)
 	if was:
-		was = Bench.Run.new(what, was.sim.p, _game)
+		was = _run(was.sim.p)
 	restart()
 
 

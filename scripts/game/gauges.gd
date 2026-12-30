@@ -22,6 +22,8 @@ var _face: Faces
 var _screen: ShaderMaterial    # of the navigator
 var _view: SubViewport
 var _lamps: Array[StandardMaterial3D] = []
+var _alarm: StandardMaterial3D # red: no oil pressure (steady) or too hot (blinks)
+var _clock := 0.0
 var _gear := -9
 var _drawn := false            # the picture of the faces is up to date
 var _look_again := 0.0         # s until the setup is compared with the scales
@@ -81,7 +83,7 @@ func _init(car: BuggySim) -> void:
 		_plane(i, R[i] * 0.97, Transform3D(tilt, AT[i] + tilt * Vector3(0, 0, 0.007)), true)
 	# gear display and three lamps over the switches
 	_plane(4, 0.021, Transform3D(tilt, Vector3(0.165, 0.525, -0.6985)), false)
-	for i in 3:
+	for i in 4:
 		var lamp := MeshInstance3D.new()
 		var s := SphereMesh.new()
 		s.radius = 0.0075
@@ -90,10 +92,13 @@ func _init(car: BuggySim) -> void:
 		s.rings = 8
 		lamp.mesh = s
 		lamp.position = Vector3(0.220 + i * 0.034, 0.525, -0.698)
-		var m := _glow(Color("ff9a10"), 0.0)
+		var m := _glow(Color("ff9a10") if i < 3 else Color("ff1c08"), 0.0)
 		lamp.material_override = m
 		lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_lamps.append(m)
+		if i < 3:
+			_lamps.append(m)
+		else:
+			_alarm = m
 		add_child(lamp)
 
 
@@ -185,6 +190,18 @@ func _keep() -> void:
 
 func live(dt: float) -> void:
 	var oil := clampf(sim.rpm / 6800.0, 0.0, 1.0) * 4.6 + 1.0 if sim.rpm > 300.0 else 0.0
+	_clock = fmod(_clock + dt, 10.0)
+	var red := 0.0
+	if sim.harm and sim.harm.level != Damage.OFF:
+		var held := sim.harm.pressure()
+		if held < 1.0:             # the pump draws air now and then
+			oil *= held * (1.0 - 0.35 * (1.0 - held) * (0.5 + 0.5 * sin(_clock * 9.0) * sin(_clock * 5.3)))
+		if held < 0.75 or sim.harm.is_dead():
+			red = 1.0
+		elif sim.harm.heat > Damage.HOT:
+			red = float(fmod(_clock, 0.6) < 0.35)
+	_alarm.emission_energy_multiplier = 4.0 * red
+	_alarm.albedo_color = Color("ff1c08") if red > 0.0 else Color("431009")
 	var want: Array[float] = [absf(sim.vx) * 3.6 / _face.scales[0][0], sim.rpm / 1000.0 / _face.scales[1][0], sim.boost / _face.scales[2][0], oil / 8.0]
 	for i in 4:
 		_shown[i] = lerpf(_shown[i], clampf(want[i], 0.0, 1.03), 1.0 - exp(-dt * [9.0, 22.0, 14.0, 3.0][i]))

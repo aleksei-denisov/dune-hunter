@@ -1,0 +1,213 @@
+extends SceneTree
+## What breaks, when, and what it does to the driving. One group: add  -- blows | drive | engine | levels
+##   godot --headless --path . --script res://tests/damage_tests.gd
+
+const DT := 1.0 / 120.0
+var failures := 0
+
+
+func _init() -> void:
+	var groups := {"blows": _blows, "drive": _drive, "engine": _engine, "levels": _levels}
+	var asked := OS.get_cmdline_user_args()
+	for name in groups:
+		if asked.is_empty() or name in asked:
+			groups[name].call()
+	print("FAILURES: %d" % failures)
+	quit(1 if failures > 0 else 0)
+
+
+func check(ok: bool, msg: String) -> void:
+	print("  %s  %s" % ["ok  " if ok else "FAIL", msg])
+	if not ok:
+		failures += 1
+
+
+class Stone extends Ground:
+	var r := 1.4
+	func height(x: float, z: float) -> float:
+		var d := ((x - 0.87) * (x - 0.87) + (z + 12.0) * (z + 12.0)) / (r * r)
+		return (1.0 - d) * r * WorldField.LYING if d < 1.0 else 0.0
+
+
+func car(ground: Ground = null, level := Damage.REAL, awd := false) -> BuggySim:
+	var p := BuggyParams.load_json("res://data/vehicles/buggy.json")
+	if awd:
+		p.drivetrain = "AWD"
+		p.center_diff = "locked"
+		p.rear_diff = "locked"
+	var s := BuggySim.new(p, ground if ground else Ground.new())
+	s.harm = Damage.new(level)
+	s.place(0, 0, 0)
+	return s
+
+
+func run(s: BuggySim, seconds: float, gas := 0.0, brake := 0.0) -> void:
+	for i in int(seconds / DT):
+		s.step(DT, gas, brake, 0.0)
+
+
+func drop(h: float, level := Damage.REAL) -> BuggySim:
+	var s := car(null, level)
+	s.place(0, 0, 0, h)
+	s.roll_at(18)
+	run(s, 3.0, 0.5)
+	return s
+
+
+## The strongest setup jumps with the gas open, everything but the shafts is mended in between.
+func hard_landings(most: int) -> BuggySim:
+	var p := BuggyParams.load_json("res://data/vehicles/buggy.json")
+	p.tire_mu_front = 1.3
+	p.tire_mu_rear = 1.3
+	p.drivetrain = "AWD"
+	p.center_diff = "locked"
+	p.rear_diff = "locked"
+	p.max_torque = 475.0
+	p.torque_rpm = 3000.0
+	p.final_drive = 5.6
+	var s := BuggySim.new(p, Ground.new())
+	s.harm = Damage.new()
+	for n in most:
+		s.place(0, 0, 0, 2.5)
+		s.roll_at(18)
+		s.harm.arm.fill(0.0)
+		s.harm.shock.fill(1.0)
+		s.harm.weeps.fill(0.0)
+		run(s, 2.0, 1.0)
+		if s.harm.shaft.has(0.0):
+			break
+	return s
+
+
+func hit(r: float, v: float, level := Damage.REAL) -> BuggySim:
+	var g := Stone.new()
+	g.r = r
+	var s := car(g, level)
+	s.roll_at(v)
+	run(s, 2.5, 0.15)
+	return s
+
+
+func _blows() -> void:
+	print("Blows")
+	check(drop(1.5).harm.is_whole(), "a jump from 1.5 m does no harm")
+	var hard := drop(6.0).harm
+	check(hard.shock.has(1.0) == false and not hard.is_whole(), "from 6 m every shock suffers")
+	check(hard.report() == drop(6.0).harm.report(), "the same blow does the same harm")
+	check(hit(0.6, 16.0).harm.is_whole(), "a low stone at 58 km/h is swallowed")
+	var mid := hit(1.0, 24.0).harm
+	check(mid.arm[1] > 0.0 or mid.hole[1] > 0.0, "a knee-high one at 86 km/h bends or punctures the right side")
+	check(mid.arm[0] == 0.0 and mid.arm[2] == 0.0, "and leaves the left wheels alone")
+	var torn := hit(2.0, 34.0)
+	check(torn.harm.foot.has(Damage.NONE), "a big one at 122 km/h tears a wheel off")
+	check(torn.pos.is_finite() and torn.vel.is_finite(), "and nothing explodes")
+	# hard starts again and again, half shafts carrying everything
+	var s := car(null, Damage.REAL, true)
+	run(s, 60.0, 1.0)
+	check(not s.harm.shaft.has(0.0), "a minute of full gas breaks no half shaft")
+	s = hard_landings(60)
+	check(s.harm.shaft.has(0.0), "landing on full gas with locked diffs does in the end")
+
+
+func _drive() -> void:
+	print("Driving on with it")
+	var s := car()
+	s.harm.air[1] = 0.0
+	s.harm.serial += 1
+	s.roll_at(18)
+	run(s, 3.0, 0.3)
+	var aside := s.pos.x
+	check(aside > 0.5, "a flat right front tyre pulls to the right (%.1f m)" % aside)
+	s = car()
+	s.harm.strain(s, 1, 1.2)
+	check(s.harm.foot[1] == Damage.NONE, "a wheel is off")
+	run(s, 8.0, 0.6)
+	check(s.speed() > 4.0 and s.basis.y.y > 0.7, "on three wheels it still drives: %.0f km/h" % (s.speed() * 3.6))
+	s = car()
+	s.harm.shaft[2] = 0.0
+	s.harm.shaft[3] = 0.0
+	run(s, 4.0, 1.0)
+	check(s.speed() < 1.0, "with both rear half shafts broken it stays where it is")
+	s = car(null, Damage.REAL, true)
+	s.harm.shaft[2] = 0.0
+	run(s, 6.0, 1.0)
+	check(s.speed() > 10.0, "with one of four broken and all wheels driven it goes on: %.0f km/h" % (s.speed() * 3.6))
+	var whole := car()
+	var soft := car()
+	for i in 4:
+		soft.harm.shock[i] = 0.05
+	var swing := [0.0, 0.0]
+	for i in int(4.0 / DT):
+		for k in 2:
+			var c: BuggySim = [whole, soft][k]
+			if i == 0:
+				c.place(0, 0, 0, 0.6)
+			c.step(DT, 0.0, 0.0, 0.0)
+			if i > 180:
+				swing[k] += absf(c.vel.y) * DT
+	check(swing[1] > swing[0] * 2.0, "without damping it goes on bouncing (%.2f m against %.2f)" % [swing[1], swing[0]])
+
+
+func _engine() -> void:
+	print("Engine without oil")
+	var s := car()
+	s.harm.oil = 0.05
+	var took := 0.0
+	var hottest := 0.0
+	while took < 240.0 and not s.harm.is_dead():
+		run(s, 1.0, 1.0)
+		took += 1.0
+		hottest = maxf(hottest, s.harm.heat)
+	check(s.harm.is_dead() and took > 5.0, "it seizes after %.0f s of full gas, not at once" % took)
+	check(s.harm.pressure() == 0.0 or s.rpm == 0.0, "then it stands still")
+	s.harm.mend_all()
+	s.rebuild()
+	s.place(0, 0, 0)
+	run(s, 5.0, 1.0)
+	check(s.speed() > 12.0, "and after the repair it pulls again")
+	s = car()
+	run(s, 120.0, 1.0)
+	check(s.harm.is_whole(), "a whole engine stands two minutes of full gas (%.0f degrees)" % s.harm.heat)
+
+
+func _levels() -> void:
+	print("Levels and repair")
+	var none := hit(2.0, 34.0, Damage.OFF)
+	check(none.harm.is_whole(), "switched off nothing breaks")
+	var bare := Stone.new()
+	bare.r = 2.0
+	var plain := car(bare)
+	plain.harm = null
+	plain.roll_at(34.0)
+	run(plain, 2.5, 0.15)
+	check(plain.pos.is_equal_approx(none.pos), "and it drives exactly as before")
+	var worst := 0
+	for v in [24.0, 34.0, 45.0]:
+		worst += int(hit(2.0, v, Damage.GENTLE).harm.foot.has(Damage.NONE))
+	check(worst == 0, "gentle: no wheel comes off")
+	var s := hit(2.0, 34.0)
+	var frozen := s.harm.copy()
+	check(not frozen.is_whole() and frozen.report() == s.harm.report(), "a copy for the proving ground is just as broken")
+	var before := frozen.report()
+	var c := car()
+	c.harm = frozen
+	c.rebuild()
+	c.place(0, 0, 0, 8.0)
+	run(c, 3.0, 0.5)
+	check(frozen.report() == before, "and does not get worse there")
+	var guard := 0
+	while not s.harm.jobs().is_empty() and guard < 10:
+		s.harm.mend(s.harm.jobs()[0])
+		guard += 1
+	check(s.harm.is_whole() and s.harm.report().is_empty(), "job by job everything is repaired (%d jobs)" % guard)
+	var fresh := car()
+	s.rebuild()
+	s.ground = fresh.ground
+	s.place(0, 0, 0)
+	run(s, 1.0)
+	for x in [s, fresh]:
+		x.place(0, 0, 0)
+		x.roll_at(5.0)
+	run(s, 5.0, 1.0)
+	run(fresh, 5.0, 1.0)
+	check(absf(s.speed() - fresh.speed()) < 0.3, "it runs like a new one (%.1f and %.1f m/s)" % [s.speed(), fresh.speed()])

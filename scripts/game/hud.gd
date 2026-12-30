@@ -15,6 +15,7 @@ var _font := ThemeDB.fallback_font
 var _hint := 10.0             # s the line for beginners stays
 var _word := ""
 var _word_show := 0.0
+var _told := false
 
 
 func _init(car: BuggySim) -> void:
@@ -37,6 +38,17 @@ func enter(name_: String) -> void:
 func say(text: String) -> void:
 	_word = text
 	_word_show = 2.2
+
+
+## Something broke: told one after the other, so that none is missed.
+func report(news: Array[String]) -> void:
+	if news.is_empty() or _word_show > 0.25:
+		return
+	say(news.pop_front())
+	_word_show = 3.0
+	if news.is_empty() and not _told:
+		_told = true
+		news.append("Починить можно в гараже: Tab, потом R")
 
 
 func update(dt: float) -> void:
@@ -107,7 +119,7 @@ func _wheels(at: Vector2) -> void:
 
 func _help(a: float) -> void:
 	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера", "В кабине: зажать мышь — осмотреться,", "      F — протереть визор",
-			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — бумажная карта, щелчок ставит цель", "N — следующая местность, P — картинка: качество / скорость", "Option + Enter или F11 — на весь экран", "O — фары, погода, время суток и мойка — в настройке (Tab)", "Геймпад: RT / LT, левый стик, A — ручник,", "      Back — настройка, крестовина вниз — карта"]
+			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — бумажная карта, щелчок ставит цель", "N — следующая местность, P — картинка: качество / скорость", "Option + Enter или F11 — на весь экран", "O — фары, погода, мойка и ремонт — в настройке (Tab)", "Геймпад: RT / LT, левый стик, A — ручник,", "      Back — настройка, крестовина вниз — карта"]
 	draw_rect(Rect2(20, 28, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
 	for i in lines.size():
 		_text(Vector2(32, 50 + i * 22), lines[i], 15, Color(1, 1, 1, a))

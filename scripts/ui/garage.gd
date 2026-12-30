@@ -118,6 +118,8 @@ var _drag := false
 var _busy := false
 var _dirty := 0.0
 var hose: Hose
+var spanner: Spanner
+var sheet: Inspection
 var _hour := -1.0             # the time chosen on the sky dial, not shown yet
 var _hour_wait := 0.0
 
@@ -167,9 +169,9 @@ func _ready() -> void:
 	column.add_theme_constant_override("separation", 8)
 	left.add_child(column)
 	_top(column)
-	_pages = Shop.Selector.new(["Подвеска", "Двигатель", "Привод", "Руль", "Погода"], 48.0)
+	_pages = Shop.Selector.new(["Подвеска", "Мотор", "Привод", "Руль", "Погода", "Ремонт"], 48.0)
 	_pages.above = true
-	_pages.letters = 19
+	_pages.letters = 17
 	_pages.chosen.connect(func(i: int): _tabs.current_tab = i)
 	column.add_child(_pages)
 	_tabs = TabContainer.new()
@@ -186,6 +188,7 @@ func _ready() -> void:
 			"Реализм: руль крутится как угодно на любой скорости и сам контррулит в заносе. С помощником: игра не даёт повернуть сильнее, чем держат шины.")
 	_table(wheel, STEERING)
 	_outside(_page("Погода"))
+	_repairs(_page("Ремонт"))
 	_heading(wheel, "Картинка")
 	var kinds := Shop.Selector.new(Look.NAMES)
 	kinds.chosen.connect(func(i: int):
@@ -365,6 +368,16 @@ func _right() -> void:
 		_clicks.hit(1)
 		wash_wanted.emit())
 	add_child(hose)
+	spanner = Spanner.new()
+	spanner.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	spanner.offset_left = -152
+	spanner.offset_right = -24
+	spanner.offset_top = HEAD + 186
+	spanner.offset_bottom = HEAD + 370
+	spanner.taken.connect(func():
+		_clicks.hit(1)
+		mend_wanted.emit())
+	add_child(spanner)
 	var acts := HBoxContainer.new()
 	acts.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	acts.offset_left = PANEL + 6
@@ -386,6 +399,8 @@ signal look_wanted(kind: int)
 signal sky_wanted(hour: float, weather: int, lamps: int)
 signal living_wanted(roams: bool, pace: int)
 signal wash_wanted
+signal mend_wanted
+signal harm_wanted(level: int)
 
 
 func _run_test(kind: String) -> void:
@@ -642,6 +657,17 @@ func _outside(page: Control) -> void:
 			"Сами: загораются в темноте, в дождь, туман и бурю. На ходу их переключает клавиша O.")
 
 
+## What is broken, and how much may break.
+func _repairs(page: Control) -> void:
+	_heading(page, "Осмотр")
+	sheet = Inspection.new()
+	page.add_child(sheet)
+	_switch(page, "Что может сломаться", Damage.LEVELS, func(): return sim.harm.level if sim.harm else 0, func(i):
+			harm_wanted.emit(i)
+			refresh(),
+			"Щадящие: всё крепче, колёса не отрываются, мотор не заклинит. Реалистичные: по-настоящему. Нет: багги сразу цел и ничего не ломается.")
+
+
 func _transmission(page: Control) -> void:
 	_heading(page, "Привод и дифференциалы")
 	_choice(page, "Привод", DRIVES, func(): return sim.p.drivetrain, func(v): sim.p.drivetrain = v,
@@ -732,6 +758,7 @@ func keys_pressed(event: InputEvent) -> bool:
 			KEY_LEFT, KEY_A: push(-1.0)
 			KEY_RIGHT, KEY_D: push(1.0)
 			KEY_F when not event.echo: wash_wanted.emit()
+			KEY_R when not event.echo: mend_wanted.emit()
 			KEY_Q when not event.echo: turn_page(-1)
 			KEY_E when not event.echo: turn_page(1)
 			_: return false
@@ -743,6 +770,7 @@ func keys_pressed(event: InputEvent) -> bool:
 			JOY_BUTTON_DPAD_LEFT: push(-1.0)
 			JOY_BUTTON_DPAD_RIGHT: push(1.0)
 			JOY_BUTTON_X: wash_wanted.emit()
+			JOY_BUTTON_Y: mend_wanted.emit()
 			JOY_BUTTON_LEFT_SHOULDER: turn_page(-1)
 			JOY_BUTTON_RIGHT_SHOULDER: turn_page(1)
 			_: return false
@@ -909,6 +937,9 @@ func _process(dt: float) -> void:
 		_figures()
 	if visible:
 		_chart.queue_redraw()
+		if sim.harm:
+			sheet.look(sim.harm)
+			spanner.needed = not sim.harm.is_whole()
 
 
 func _exit_tree() -> void:

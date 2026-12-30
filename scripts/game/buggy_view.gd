@@ -41,6 +41,25 @@ var on_show := false                   # on the proving ground of the setup: it 
 var _beams: Array[Light3D] = []        # headlights, light bar, tail light, glow of the instruments
 var _burn := 0.0                       # 0 .. 1, the lamps take a moment
 var _flag := Node3D.new()
+var harm := Damage.new(Damage.OFF)     # of the player's own buggy, also while a copy of it is on the proving ground
+var wreck: Wreck
+signal mended
+signal struck(kind: int)               # a sound of the repair: 0 = nut runner, 1 = hammer
+var mending := -1.0                    # s since the repair began
+var _jobs: Array[String] = []
+var _job := 0
+var _job_t := 0.0
+var _was_t := 0.0
+var _stands: Array[Node3D] = []         # what it stands on meanwhile: [foot, post] four times
+var _lift := 0.0                       # 0 .. 1, up on the jack
+var _straight := 0.0                   # 0 .. 1, how far the dents are beaten out
+var _parts := {}                       # name -> [nodes that come off together]
+var _homes := {}                       # node -> its place on the buggy
+var _off := {}                         # parts that are off now
+var _feet := PackedInt32Array([0, 0, 0, 0])
+var _tyres: Array[MeshInstance3D] = []
+var _rims: Array[MeshInstance3D] = []
+var _known := -1                       # Damage.serial when it was last drawn
 var _lever := Node3D.new()           # shifter
 var _cutters: Array[Node3D] = []     # cutting brakes
 var _pedals: Array[Node3D] = []
@@ -101,6 +120,9 @@ func _init(car: BuggySim) -> void:
 	clods.throw_on(dust, _dust_color.darkened(0.3))
 	for i in 4:
 		_wheel(i)
+	wreck = Wreck.new(sim)
+	add_child(wreck)
+	_jacks()
 	washer = Washer.new(grain)       # from the start, so that its shaders are ready when it is wanted
 	add_child(washer)
 	snap()
@@ -157,9 +179,11 @@ func _frame() -> void:
 			[0.37, 0.0, -0.92, 0.020], [0.38, 0.0, 0.55, 0.020], [0.38, 0.0, 0.85, 0.020], [0.28, 0.0, hub, 0.020]]:
 		k.pipe([Vector3(-b[0], b[1], b[2]), Vector3(b[0], b[1], b[2])], b[3], 0.0)
 	# front bumper hoop
-	k.use(BLACK, 0.45, 0.2)
-	k.pipe([Vector3(-0.24, 0.02, nose + 0.05), Vector3(-0.24, 0.05, nose - 0.13), Vector3(-0.17, 0.24, nose - 0.16), Vector3(0.17, 0.24, nose - 0.16), Vector3(0.24, 0.05, nose - 0.13), Vector3(0.24, 0.02, nose + 0.05)], 0.019, 0.07)
-	k.pipe([Vector3(-0.235, 0.07, nose - 0.13), Vector3(0.235, 0.07, nose - 0.13)], 0.015, 0.0, 8)
+	var hoop := Parts.new()
+	hoop.use(BLACK, 0.45, 0.2)
+	hoop.pipe([Vector3(-0.24, 0.02, nose + 0.05), Vector3(-0.24, 0.05, nose - 0.13), Vector3(-0.17, 0.24, nose - 0.16), Vector3(0.17, 0.24, nose - 0.16), Vector3(0.24, 0.05, nose - 0.13), Vector3(0.24, 0.02, nose + 0.05)], 0.019, 0.07)
+	hoop.pipe([Vector3(-0.235, 0.07, nose - 0.13), Vector3(0.235, 0.07, nose - 0.13)], 0.015, 0.0, 8)
+	_part("bumper", hoop.split(0.15).node(root, _mat))
 	# belly plate and floor
 	k.use(CAST, 0.55, 0.8, 0.5)
 	k.box(Vector3(0.70, 0.008, 1.72), Vector3(0, -0.022, -0.10), 0.003)
@@ -180,8 +204,8 @@ func _frame() -> void:
 		for z: float in [-0.80, -0.45, -0.10, 0.25, 0.50]:
 			for y: float in [0.045, 0.385]:
 				k.rod(Vector3((0.385 + 0.03 * y) * s, y, z), Vector3((0.402 + 0.03 * y) * s, y, z), 0.007, 6)
-	_lamps(k, nose, tail)
-	k.node(root, _mat)
+	_lamps(root, k, nose, tail)
+	k.split(0.16).node(root, _mat).set_instance_shader_parameter("bends", 1.0)
 	_numbers(root)
 	# whip flag, as on every buggy in the dunes
 	_flag.position = Vector3(0.36, 0.44, tail - 0.1)
@@ -198,7 +222,7 @@ func _frame() -> void:
 		var x := sin(t * 5.0) * 0.03 * t
 		rows.append([Vector3(x, 2.08 - 0.11 * t, 0.198 + 0.34 * t), Vector3(x + 0.005, 1.97, 0.19 + 0.34 * t), Vector3(x, 1.86 + 0.11 * t, 0.176 + 0.34 * t)])
 	f.skin(rows)
-	f.node(_flag, _mat)
+	_part("flag", f.node(_flag, _mat), false)
 
 
 ## Glass fibre nose between the rails, from the bumper to the dashboard.
@@ -231,15 +255,28 @@ func _nose(k: Parts, nose: float) -> void:
 			k.rod(Vector3(0.17 * s, 0.30 if z < -1.0 else 0.47, z), Vector3(0.175 * s, 0.33 if z < -1.0 else 0.50, z), 0.012, 10)
 
 
-func _lamps(k: Parts, nose: float, tail: float) -> void:
+## A part that can come off. Several nodes may go under one name.
+func _part(name_: String, node: MeshInstance3D, with_frame := true) -> void:
+	if not _parts.has(name_):
+		_parts[name_] = []
+	_parts[name_].append(node)
+	_homes[node] = node.position
+	if with_frame and node.material_override == null and not (node.mesh is TextMesh):
+		node.set_instance_shader_parameter("bends", 1.0)
+
+
+func _lamps(root: Node3D, frame: Parts, nose: float, tail: float) -> void:
 	for s: float in [-1.0, 1.0]:
+		var k := Parts.new()
 		var at := Vector3(0.27 * s, 0.66, nose + 0.24)
 		k.use(BLACK, 0.5, 0.3)
 		k.lathe([Vector2(0.10, 0.0), Vector2(0.10, 0.03), Vector2(0.05, 0.075), Vector2(-0.01, 0.092), Vector2(-0.02, 0.092), Vector2(-0.02, 0.082)], Transform3D(Basis(Vector3.RIGHT, PI / 2), at), 22)
 		k.rod(at + Vector3(0, -0.08, 0.03), at + Vector3(0.04 * s, -0.10, 0.10), 0.012, 8)
 		k.use(Color("dfe6ea"), 0.08, 0.6, -0.6, 1.0)
 		k.lathe([Vector2(-0.018, 0.083), Vector2(-0.030, 0.055), Vector2(-0.034, 0.0)], Transform3D(Basis(Vector3.RIGHT, PI / 2), at), 22, true)
+		_part("lamp_l" if s < 0.0 else "lamp_r", k.node(root, _mat))
 	# light bar on the roof
+	var k := Parts.new()
 	k.use(BLACK, 0.4, 0.4)
 	k.box(Vector3(0.66, 0.065, 0.06), Vector3(0, 1.215, -0.14), 0.012)
 	for i in 5:
@@ -249,6 +286,8 @@ func _lamps(k: Parts, nose: float, tail: float) -> void:
 	k.use(Color("e4ecef"), 0.08, 0.7, -0.6, 0.7)
 	for i in 10:
 		k.box(Vector3(0.054, 0.048, 0.008), Vector3(-0.27 + i * 0.06, 1.215, -0.171), 0.006)
+	_part("bar", k.split(0.15).node(root, _mat))
+	k = frame
 	var rear := Parts.new()
 	for s: float in [-1.0, 1.0]:
 		var at := Vector3(0.34 * s, 0.50, tail + 0.02)
@@ -300,8 +339,11 @@ func _light_up(dt: float) -> void:
 	var on := Look.lamps_on()
 	_burn = move_toward(_burn, 1.0 if on else 0.0, dt * 5.0)
 	var stop := sim.brake > 0.05
-	_beams[0].light_energy = 150.0 * _burn
-	_beams[1].light_energy = 11.0 * _burn
+	var left := 0.0 if _off.has("lamp_l") else 1.0
+	var right := 0.0 if _off.has("lamp_r") else 1.0
+	_beams[0].light_energy = 75.0 * _burn * (left + right)
+	_beams[0].position.x = 0.27 * (right - left)
+	_beams[1].light_energy = 0.0 if _off.has("bar") else 11.0 * _burn
 	_beams[2].light_energy = (0.30 if stop else 0.035) * _burn
 	_beams[3].light_energy = 0.09 * _burn * (1.0 - Look.level)
 	for l in _beams:
@@ -318,9 +360,9 @@ func beam() -> Array:
 
 
 func _numbers(root: Node3D) -> void:
-	var plate := Parts.new()
-	plate.use(TRIM, 0.45)
 	for s: float in [-1.0, 1.0]:
+		var plate := Parts.new()
+		plate.use(TRIM, 0.45)
 		plate.box(Vector3(0.008, 0.22, 0.26), Vector3(0.455 * s, 0.63, 0.40), 0.003)
 		plate.pipe([Vector3(0.445 * s, 0.52, 0.32), Vector3(0.42 * s, 0.44, 0.32)], 0.006, 0.0, 6)
 		plate.pipe([Vector3(0.445 * s, 0.52, 0.48), Vector3(0.42 * s, 0.44, 0.48)], 0.006, 0.0, 6)
@@ -339,7 +381,9 @@ func _numbers(root: Node3D) -> void:
 		n.rotation.y = PI / 2 * s
 		n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(n)
-	plate.node(root, _mat)
+		var side := "plate_l" if s < 0.0 else "plate_r"
+		_part(side, plate.node(root, _mat))
+		_part(side, n)
 
 
 func _cockpit() -> void:
@@ -695,11 +739,15 @@ func _wheel(i: int) -> void:
 	hub.add_child(spin)
 	var name_ := "wheel_front" if front else "wheel_rear"
 	if not _units.has(name_):
-		_units[name_] = _tyre_and_rim(sim.radius[i], 0.20 if front else 0.34, front).mesh(_mat)
-	var m := MeshInstance3D.new()
-	m.mesh = _units[name_]
-	m.rotation.y = 0.0 if side > 0.0 else PI       # the good side looks out
-	spin.add_child(m)
+		var both := _tyre_and_rim(sim.p.radius_front if front else sim.p.radius_rear, 0.20 if front else 0.34, front)
+		_units[name_] = both[0].mesh(_mat)
+		_units[name_ + "_rim"] = both[1].mesh(_mat)
+	for what in [name_, name_ + "_rim"]:
+		var m := MeshInstance3D.new()
+		m.mesh = _units[what]
+		m.rotation.y = 0.0 if side > 0.0 else PI       # the good side looks out
+		spin.add_child(m)
+		(_tyres if what == name_ else _rims).append(m)
 	# upright and caliper do not turn with the wheel
 	var k := Parts.new()
 	var w := 0.20 if front else 0.34
@@ -722,8 +770,9 @@ func _wheel(i: int) -> void:
 
 
 ## Tyre with sidewall ribs and tread blocks on a beadlock rim. x points out of the car.
-func _tyre_and_rim(r: float, w: float, front: bool) -> Parts:
+func _tyre_and_rim(r: float, w: float, front: bool) -> Array[Parts]:
 	var k := Parts.new()
+	var tyre := k
 	var xf := Transform3D(Basis(Vector3.FORWARD, PI / 2), Vector3.ZERO)      # y of the profile runs along x
 	var h := w * 0.5
 	var rim := r * 0.56
@@ -753,6 +802,7 @@ func _tyre_and_rim(r: float, w: float, front: bool) -> Parts:
 		for s: float in [-1.0, 1.0]:
 			var t := (a + 0.5) * TAU / around
 			k.box(Vector3(0.014, 0.05, r * TAU / around * 0.42), Vector3(s * h * 0.955, 0, 0) + Vector3(0, cos(t), sin(t)) * lerpf(rim, base, 0.84), 0.004, Basis(Vector3.RIGHT, t))
+	k = Parts.new()
 	# rim: barrel, beadlock ring with bolts, six double spokes
 	k.use(ALU, 0.30, 0.9, 0.05)
 	k.lathe([Vector2(-h * 0.92, rim + 0.012), Vector2(-h * 0.94, rim - 0.004), Vector2(-h * 0.80, rim - 0.016), Vector2(-h * 0.4, rim - 0.045), Vector2(h * 0.5, rim - 0.045), Vector2(h * 0.86, rim - 0.018)], xf, 34)
@@ -783,7 +833,7 @@ func _tyre_and_rim(r: float, w: float, front: bool) -> Parts:
 	k.lathe([Vector2(-h * 0.92, 0.055), Vector2(-h * 0.92, 0.140), Vector2(-h * 0.92 + 0.012, 0.140), Vector2(-h * 0.92 + 0.012, 0.055)], xf, 30)
 	k.use(PAINT, 0.4)
 	k.rod(Vector3(h * 0.86, 0, rim - 0.045), Vector3(h * 0.86 + 0.02, 0, rim - 0.045), 0.005, 6)       # valve
-	return k
+	return [tyre, k]
 
 
 func snap() -> void:
@@ -802,12 +852,14 @@ func remember() -> void:
 
 func rebase(dx: float, dz: float) -> void:
 	clods.rebase(dx, dz)
+	wreck.rebase(dx, dz)
 	_prev_pos -= Vector3(dx, 0, dz)
 
 
 ## f = position between the previous tick (0) and the current one (1).
 func draw(f: float) -> void:
 	transform = Transform3D(Basis(_prev_rot.slerp(sim.rot, f)), _prev_pos.lerp(sim.pos, f))
+	transform.origin.y += 0.34 * _lift
 	_shell.position = Vector3(0, _floor0 - sim.p.cg_above_floor, _a0 - sim.p.a())
 	# the driver is thrown about in the belts, the whip bends much further
 	var l := _prev_loose.lerp(sim.loose, f)
@@ -822,9 +874,11 @@ func draw(f: float) -> void:
 	for i in 4:
 		var local := sim.hub_local(i)
 		local.y += sim.ext[i] - lerpf(_prev_ext[i], sim.ext[i], f)
+		local.y -= 0.20 * _lift
 		_hubs[i].position = local
-		_hubs[i].rotation.y = -sim.steer if i < 2 else 0.0
-		_spinners[i].rotation.x = -sim.spin_angle[i]
+		_hubs[i].rotation = Vector3(0, -(sim.steer if i < 2 else 0.0) - harm.aim(i), -harm.camber[i])
+		_spinners[i].basis = Basis(Vector3.RIGHT, -sim.spin_angle[i]) * Basis(Vector3.UP, 0.075 * harm.rim[i])
+		_soften(i)
 		var side := 1.0 if i % 2 == 1 else -1.0
 		var n: Dictionary = _links[i]
 		var inner := local - Vector3(side * (0.13 if i < 2 else 0.20), 0, 0)
@@ -842,10 +896,13 @@ func draw(f: float) -> void:
 		_stretch(n.shock, top, top - dir * 0.24)
 		_stretch(n.spring, foot + dir * 0.05, top - dir * 0.04)
 		n.drive.visible = i > 1 or sim.p.drivetrain != "RWD"
-		_stretch(n.drive, Vector3(side * 0.17, drive if i > 1 else y0 + 0.14, local.z), inner)
+		var from := Vector3(side * 0.17, drive if i > 1 else y0 + 0.14, local.z)
+		if harm.is_cut(i):         # the broken half hangs down and turns with the gearbox
+			inner = from + Vector3(side * 0.17, -0.11, 0).rotated(Vector3(side, 0, 0), fmod(sim.turning[i] * 0.02, 0.5))
+		_stretch(n.drive, from, inner)
 		if i < 2:
 			var arm := Vector3(0, 0.0, 0.11).rotated(Vector3.UP, -sim.steer)
-			_stretch(n.tie, Vector3(side * 0.20 + sim.steer * 0.10, y0 + 0.14, local.z + 0.12), inner + arm)
+			_stretch(n.tie, Vector3(side * 0.20 + sim.steer * 0.10, y0 + 0.14, local.z + 0.12), local - Vector3(side * 0.13, 0, 0) + arm)
 	to_car = Transform3D(Basis.IDENTITY, Vector3(0, -y0, 0)) * transform.affine_inverse()
 	_mat.set_shader_parameter("to_car", to_car)
 	_brake_mat.set_shader_parameter("to_car", to_car)
@@ -857,7 +914,7 @@ func dust_color() -> Color:
 
 ## Every frame: engine at work, dust settling. dt in s.
 func live(dt: float) -> void:
-	var runs := washing < 0.0             # nobody washes a running engine
+	var runs := washing < 0.0 and mending < 0.0 and sim.rpm > 1.0            # nobody washes a running engine
 	if runs:
 		_turn = fmod(_turn + minf(sim.rpm / 60.0 * TAU, 40.0) * dt, TAU * 50.0)
 	for p in _pulleys:
@@ -867,6 +924,8 @@ func live(dt: float) -> void:
 	_engine.rotation.z = -sim.throttle * 0.012
 	_light_up(dt)
 	_wash(dt)
+	_mend(dt)
+	_break(dt)
 	if on_show:
 		clods.sim = sim
 		clods.live(dt)
@@ -984,6 +1043,218 @@ func _washed_off() -> void:
 	driver.water = 0.0
 	driver.show()
 	washed.emit()
+
+
+# --- damage and repair -------------------------------------------------------------------
+
+## Four axle stands: a foot on three legs and a post that comes out of it.
+func _jacks() -> void:
+	var foot := Parts.new()
+	foot.use(Color("b8301c"), 0.5, 0.3)
+	for k in 4:
+		var a := k * TAU / 4 + PI / 4
+		var out := Vector3(cos(a), 0, sin(a))
+		foot.pipe([out * 0.15 + Vector3(0, 0.0, 0), out * 0.035 + Vector3(0, 0.27, 0)], 0.012, 0.0, 6)
+		foot.box(Vector3(0.05, 0.008, 0.05), out * 0.15 + Vector3(0, 0.004, 0), 0.002)
+	foot.rod(Vector3(0, 0.12, 0), Vector3(0, 0.31, 0), 0.032, 14)
+	foot.ring(Transform3D(Basis.IDENTITY, Vector3(0, 0.11, 0)), 0.095, 0.007, 20, 5)
+	var post := Parts.new()
+	post.use(CAST, 0.4, 0.8)
+	post.rod(Vector3(0, -0.5, 0), Vector3(0, -0.02, 0), 0.021, 12)
+	for i in 8:
+		post.rod(Vector3(0, -0.46 + i * 0.05, 0), Vector3(0, -0.445 + i * 0.05, 0), 0.0245, 12)
+	post.box(Vector3(0.10, 0.018, 0.05), Vector3(0, -0.012, 0), 0.004)
+	var feet := foot.mesh(_mat)
+	var posts := post.mesh(_mat)
+	for i in 4:
+		for shape in [feet, posts]:
+			var n := MeshInstance3D.new()
+			n.mesh = shape
+			n.hide()
+			add_child(n)
+			_stands.append(n)
+
+
+func _stand_it() -> void:
+	for i in 4:
+		var at := Vector3(0.33 if i % 2 else -0.33, _y0() - 0.03, -0.80 if i < 2 else 0.72)
+		var over := (global_transform * at).y - sim.ground.height(sim.origin_x + position.x, sim.origin_z + position.z)
+		_stands[i * 2].position = at - Vector3(0, over, 0)
+		_stands[i * 2 + 1].position = at
+		_stands[i * 2].visible = _lift > 0.25
+		_stands[i * 2 + 1].visible = _lift > 0.25
+
+
+## A tyre without air spreads out on the ground.
+func _soften(i: int) -> void:
+	var flat := Vector4.ZERO
+	if harm.foot[i] == Damage.WHOLE and harm.air[i] < 0.93 and sim.grounded(i) and _lift < 0.05:
+		var n: Vector3 = sim._plane_n[i]
+		flat = Vector4(n.x, n.y, n.z, clampf(sim.gap[i], sim.radius[i] * 0.55, sim.radius[i]))
+	_tyres[i].set_instance_shader_parameter("squash", flat)
+
+
+## Every frame: what has come off since the last one, the dents, smoke and sparks.
+func _break(dt: float) -> void:
+	wreck.sim = sim
+	_stand_it()
+	wreck.live(dt, not on_show)
+	if _known != harm.serial:
+		_known = harm.serial
+		for name_ in _parts:
+			if harm.lost.has(name_) != _off.has(name_):
+				_take(name_, harm.lost.has(name_))
+		for i in 4:
+			var is_now := harm.foot[i]
+			if is_now > _feet[i] and not on_show:
+				var side := 1.0 if i % 2 == 1 else -1.0
+				if is_now == Damage.NONE:
+					wreck.throw_off([_rims[i], _tyres[i]] if _feet[i] == Damage.WHOLE else [_rims[i]], sim.p.radius_front if i < 2 else sim.p.radius_rear, true, sim.basis.x * side * 2.0)
+				else:
+					wreck.throw_off([_tyres[i]], sim.p.radius_front if i < 2 else sim.p.radius_rear, true, sim.basis.x * side)
+			_feet[i] = is_now
+			_tyres[i].visible = is_now == Damage.WHOLE
+			_rims[i].visible = is_now != Damage.NONE
+		_show_dents()
+	# smoke from the engine, sparks from whatever scrapes along
+	var hot := smoothstep(Damage.HOT - 8.0, Damage.HOT + 35.0, harm.heat)
+	var burnt := (1.0 - harm.pressure()) * smoothstep(0.1, 0.6, sim.rpm / sim.p.redline)
+	var smokes := maxf(hot, 0.7 * burnt) if not harm.is_dead() else smoothstep(60.0, 140.0, harm.heat)
+	if harm.level == Damage.OFF or mending >= 0.0 or washing >= 0.0:
+		smokes = 0.0
+	wreck.smoke(global_transform * (_shell.position + Vector3(0, _y0() + 0.55, sim.p.b() + 0.42)), smokes, 0.75 * smoothstep(0.6, 1.0, smokes) * float(harm.engine < 0.5))
+	var at := Vector3(0, _y0(), 0.5)
+	for i in 4:
+		if harm.foot[i] != Damage.WHOLE and sim.grounded(i):
+			at = sim.hub_local(i) - Vector3(0, sim.radius[i], 0)
+	wreck.sparks(global_transform * at, sim.harm.scraped if sim.harm else 0.0)
+
+
+func _take(name_: String, away: bool) -> void:
+	if away:
+		_off[name_] = true
+		if not on_show:
+			wreck.throw_off(_parts[name_].filter(func(n): return n.visible), 0.06)
+	else:
+		_off.erase(name_)
+	for n: Node3D in _parts[name_]:
+		n.visible = not away
+		n.position = _homes[n]
+
+
+func _show_dents() -> void:
+	var at := PackedVector4Array()
+	var push := PackedVector4Array()
+	for d in harm.dents:
+		var by := d.push * (1.0 - _straight)
+		at.append(Vector4(d.at.x, d.at.y, d.at.z, d.wide))
+		push.append(Vector4(by.x, by.y, by.z, smoothstep(0.0, 0.09, by.length())))
+	while at.size() < Damage.DENTS:
+		at.append(Vector4(0, 0, 0, 1))
+		push.append(Vector4.ZERO)
+	for m in [_mat, _brake_mat]:
+		m.set_shader_parameter("dent_at", at)
+		m.set_shader_parameter("dent_push", push)
+		m.set_shader_parameter("dents", harm.dents.size())
+
+
+const JACK := 0.7             # s up, and down again
+const JOB := 1.9              # s for each
+
+## Repair: up on the jack, one job after the other, down again. False if there is nothing to do.
+func mend() -> bool:
+	if mending >= 0.0:
+		_hurry = true
+		return true
+	_jobs = harm.jobs()
+	if _jobs.is_empty() or washing >= 0.0:
+		return false
+	mending = 0.0
+	_hurry = false
+	_job = 0
+	_job_t = 0.0
+	_was_t = 0.0
+	driver.hide()
+	return true
+
+
+## The setup is closed in the middle of it: the rest is done at once.
+func finish() -> void:
+	if mending >= 0.0:
+		harm.mend_all()
+		for i in 4:
+			_spinners[i].position = Vector3.ZERO
+		_job = _jobs.size()
+		_mend(0.0)
+		_lift = 0.0
+
+
+func _mend(dt: float) -> void:
+	if mending < 0.0:
+		_lift = maxf(_lift - dt / JACK, 0.0)
+		return
+	dt *= 5.0 if _hurry else 1.0
+	mending += dt
+	if _job >= _jobs.size():
+		mending = -1.0
+		_straight = 0.0
+		wreck.clear()
+		driver.show()
+		mended.emit()
+		return
+	_lift = minf(_lift + dt / JACK, 1.0)
+	if _lift < 1.0:
+		return
+	var job := _jobs[_job]
+	_job_t += dt / JOB
+	var t := minf(_job_t, 1.0)
+	if job.begins_with("wheel"):
+		_change_wheel(int(job.right(1)), t)
+	elif job == "engine":
+		_engine.position.y += 0.05 * sin(PI * smoothstep(0.0, 1.0, t))
+		_ring(t, [0.12, 0.30, 0.62, 0.80], 0)
+	else:
+		_ring(t, [0.10, 0.24, 0.38, 0.52], 1)
+		_ring(t, [0.90], 0)
+		_straight = smoothstep(0.05, 0.60, t)
+		_show_dents()
+		var away := 1.0 - smoothstep(0.45, 0.92, t)
+		for name_ in _off:
+			for n: Node3D in _parts[name_]:
+				var home: Vector3 = _homes[n]
+				var out: Vector3 = home + n.basis * n.get_aabb().get_center()
+				n.visible = t > 0.45
+				n.position = home + Vector3(signf(out.x) * 0.5 if absf(out.x) > 0.1 else 0.0, 0.35, -0.7 if out.z < -1.0 else 0.0) * away
+	_was_t = t
+	if _job_t >= 1.0:
+		harm.mend(job)
+		_straight = 0.0
+		_job += 1
+		_job_t = 0.0
+		_was_t = 0.0
+
+
+## The old wheel comes off sideways, the new one goes on and its nuts are driven home.
+func _change_wheel(i: int, t: float) -> void:
+	var side := 1.0 if i % 2 == 1 else -1.0
+	var out := smoothstep(0.10, 0.36, t) if t < 0.42 else 1.0 - smoothstep(0.46, 0.74, t)
+	var there := harm.foot[i] != Damage.NONE if t < 0.42 else true
+	_rims[i].visible = there and out < 0.98
+	_tyres[i].visible = _rims[i].visible and (harm.foot[i] == Damage.WHOLE or t >= 0.42)
+	_spinners[i].position = Vector3(side * 1.1 * out, -0.10 * out, 0)
+	if t >= 0.42:         # the arm is new as well
+		_hubs[i].rotation = Vector3(0, -sim.steer if i < 2 else 0.0, 0)
+		_spinners[i].basis = Basis(Vector3.RIGHT, -0.8 * out)
+	_ring(t, [0.03, 0.76, 0.86, 0.95], 0)
+	if t >= 1.0:
+		_spinners[i].position = Vector3.ZERO
+
+
+## Sounds at these moments of a job.
+func _ring(t: float, when: Array, kind: int) -> void:
+	for w in when:
+		if _was_t < w and t >= w:
+			struck.emit(kind)
 
 
 func _paint_dust() -> void:

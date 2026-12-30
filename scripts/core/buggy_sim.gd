@@ -55,6 +55,9 @@ const STOP_BACK := 0.25       # what the bump stops and a flattened tyre give ba
 const TYRE_FLAT := 0.15         # m a tyre can be pressed in, then the rim stands on the ground
 const FRAME_DEEP := 0.06       # m the frame digs into sand, then the ground does not give any more
 const SINK_SOFT := 0.05       # m a wheel sinks in the softest sand by its load
+const RIM := 0.58             # of the radius, what is left without the tyre
+const HUB := 0.15             # m, the brake disc a corner stands on without its wheel
+const STUB := 0.30            # kg m^2 of the half of a broken shaft that still turns with the gearbox
 
 var p: BuggyParams
 var ground: Ground
@@ -89,6 +92,16 @@ var peak := PackedFloat64Array([1, 1, 1, 1])      # slip of best grip, times tha
 var surfaces: Array[Surface] = [Surface.new(), Surface.new(), Surface.new(), Surface.new()]
 var spin_angle := PackedFloat64Array([0, 0, 0, 0])  # rad, for drawing
 var abs_mod := PackedFloat64Array([1, 1, 1, 1])
+var harm: Damage              # what is broken, null = nothing ever breaks
+# what every wheel and point of the frame had to take in this tick
+var jolt := PackedFloat64Array([0, 0, 0, 0])      # N, the highest load on the tyre
+var kick := PackedFloat64Array([0, 0, 0, 0])      # N of it along the ground: a stone, a kerb, a wall of sand
+var crush := PackedFloat64Array([0, 0, 0, 0])     # m the tyre was pressed in
+var slam := PackedFloat64Array([0, 0, 0, 0])      # m/s into the bump stop
+var twist := PackedFloat64Array([0, 0, 0, 0])     # Nm through the half shaft
+var knock := PackedFloat64Array()                 # m/s with which each point of the frame hit the ground
+var turning := PackedFloat64Array([0, 0, 0, 0])   # rad/s of the shaft at the gearbox: that of the wheel, until it breaks
+var gap := PackedFloat64Array([0, 0, 0, 0])       # m from the hub to what carries the tyre
 var _plane_p := PackedVector3Array()
 var _plane_n := PackedVector3Array()
 
@@ -178,7 +191,7 @@ func rebuild() -> void:
 		var pre := maxf(150.0, load_n - mu * G - 0.75 * k * tr)
 		var sag := maxf((load_n - mu * G - pre) / k, 0.0)
 		var rest := tr - sag
-		radius[i] = r
+		radius[i] = r if harm == null else [r, r * RIM, HUB][harm.foot[i]]
 		travel[i] = tr
 		_spring[i] = k
 		_preload[i] = pre
@@ -208,6 +221,7 @@ func rebuild() -> void:
 		var side := 1.0 if i % 2 == 1 else -1.0
 		_frame_points.append(Vector3(side * (half + 0.13), _mount[i].y - _rest[i] + 0.1, _mount[i].z))
 	_frame_plane.resize(_frame_points.size())
+	knock.resize(_frame_points.size())
 	_frame_n.resize(_frame_points.size())
 	_frame_n.fill(Vector3.UP)
 
@@ -231,6 +245,7 @@ func place(x: float, z: float, heading: float, drop := 0.0) -> void:
 		# do not start with a wheel buried in a bump
 		high = maxf(high, ground.height(x + c.x, z + c.z) - (basis * Vector3(c.x, 0, c.z)).y)
 		omega[i] = 0.0
+		turning[i] = 0.0
 		hub_vel[i] = 0.0
 		dig[i] = 0.0
 	high = minf(high, ground.height(x, z) + 1.0)
@@ -256,6 +271,7 @@ func roll_at(speed: float) -> void:
 	vel = -basis.z * speed
 	for i in 4:
 		omega[i] = speed / radius[i]
+		turning[i] = omega[i]
 		hub_vel[i] = 0.0
 	_measure()
 
@@ -337,13 +353,13 @@ static func _held(mu: float, full: float) -> float:
 
 
 func _grip(i: int, over: float) -> float:
-	return _mu0[i] * surfaces[i].grip * (1.0 - _afloat[i]) * (1.0 - p.soft_grip_loss * soft[i]) * clampf(1.0 - p.load_sensitivity * over, 0.6, 1.15)
+	return _mu0[i] * (1.0 if harm == null else harm.grip(i)) * surfaces[i].grip * (1.0 - _afloat[i]) * (1.0 - p.soft_grip_loss * soft[i]) * clampf(1.0 - p.load_sensitivity * over, 0.6, 1.15)
 
 
 ## Combined slip: [Fx, Fy] for slip ratio k and slip angle al.
 func _tyre(i: int, k: float, al: float) -> Vector2:
 	var sx := k / (p.tire_kappa_peak * peak[i])
-	var sy := tan(clampf(al, -1.45, 1.45)) / tan(_apeak[i] * peak[i])
+	var sy := tan(clampf(al, -1.45, 1.45)) / tan(_apeak[i] * peak[i] * (1.0 if harm == null else harm.squirm(i)))
 	var s := sqrt(sx * sx + sy * sy)
 	if s < 1e-6 or fz[i] <= 0.0:
 		return Vector2.ZERO
@@ -475,9 +491,13 @@ func step(dt: float, throttle_in: float, brake_in: float, steer_in: float) -> vo
 	var h := dt / SUBSTEPS
 	frame_contact = 0.0
 	bottomed = 0.0
+	for a in [jolt, kick, crush, slam, twist, knock]:
+		a.fill(0.0)
 	for k in SUBSTEPS:
 		_substep(h)
 	_telemetry(dt)
+	if harm:
+		harm.live(self, dt)
 
 
 ## Ground plane under every wheel, once a tick; the substeps slide on it.
@@ -556,11 +576,14 @@ func _substep(h: float) -> void:
 		else:
 			# and it lets go slowly from deep down, so the springs do not throw the body back up
 			c = _rebound[i] * lerpf(1.0, REBOUND_DEEP, smoothstep(0.35, 0.85, comp / travel[i]))
+		if harm:                                   # without its oil it hardly holds
+			c *= lerpf(0.12, 1.0, harm.shock[i])
 		c = minf(c * give, 0.7 * _mu_hub[i] / h)   # the most an explicit step can take
 		var f := _preload[i] + _spring[i] * comp + c * closing
 		var into := p.bump_stop_length - ext[i]
 		if into > 0.0:
 			bottomed = maxf(bottomed, closing)
+			slam[i] = maxf(slam[i], closing)
 			# it eats the blow: hard on the way in, tired on the way out
 			f += p.bump_stop_stiffness * into * (0.4 + into / p.bump_stop_length) * lerpf(STOP_BACK, 1.0, smoothstep(-0.25, 0.05, closing))
 			f += minf(p.bump_stop_damping * smoothstep(0.0, 0.03, into), 0.5 * _mu_hub[i] / h) * maxf(closing, 0.0) * give
@@ -589,22 +612,35 @@ func _substep(h: float) -> void:
 		var v := vel + ang_w.cross(r)
 		v += up * (hub_vel[i] - v.dot(up))
 		dist[i] = (pos + r - _plane_p[i]).dot(n) + sink[i]
+		gap[i] = dist[i]
 		var axle := steered if i < 2 else right
+		var stiff := p.tyre_stiffness
+		if harm:
+			var aim := harm.aim(i)
+			if aim != 0.0:                         # a bent arm or rod: it points where it likes
+				axle = axle.rotated(up, -aim)
+			stiff *= lerpf(0.20, 1.0, harm.air[i]) if harm.foot[i] == Damage.WHOLE else 1.5
 		# a wheel is a disc: lying over, its rim reaches down less, and flat on
 		# its side it does not roll at all (the outer frame points take over)
 		var lean := n.dot(axle)
 		var pen := radius[i] * sqrt(maxf(1.0 - lean * lean, 0.0)) - dist[i]
+		if harm and harm.rim[i] > 0.0:             # out of true: it hops once a turn
+			pen += 0.009 * harm.rim[i] * cos(spin_angle[i])
 		var load_n := 0.0
 		if pen > 0.0 and absf(lean) < 0.9 and n.dot(up) > 0.0:
 			var press := v.dot(n)
-			load_n = p.tyre_stiffness * pen - p.tyre_damping * press
+			load_n = stiff * pen - p.tyre_damping * press
 			# ground pressed together does not spring back, sand least of all
 			if press > 0.0:
 				var deep := smoothstep(1.2, 3.5, load_n / _static_load[i])
 				load_n *= 1.0 - GROUND_KEEPS * maxf(deep, 0.6 * soft[i]) * smoothstep(0.0, 0.5, press)
 			if pen > 0.14:   # the tyre is flat, the rim takes over
 				load_n += 3.0 * p.tyre_stiffness * (pen - 0.14) * lerpf(1.0, STOP_BACK, smoothstep(-0.2, 0.4, press))
+			crush[i] = maxf(crush[i], pen)
 		fz[i] = clampf(load_n, 0.0, TYRE_MAX)
+		if fz[i] > jolt[i]:
+			jolt[i] = fz[i]
+			kick[i] = fz[i] * absf(n.dot(-basis.z)) if v.dot(n) < 0.0 else kick[i]
 		axle_w[i] = axle
 		fwd_w[i] = n.cross(axle).normalized()
 		side_w[i] = fwd_w[i].cross(n)
@@ -618,7 +654,7 @@ func _substep(h: float) -> void:
 	var w_sum := 0.0
 	for i in 4:
 		if _driven(i):
-			w_sum += omega[i] * (front_ratio if i < 2 else 1.0)
+			w_sum += turning[i] * (front_ratio if i < 2 else 1.0)
 	var wheel_rpm := absf(w_sum / n_driven) * 60.0 / TAU
 	var clutch_open := handbrake > 0.3
 	if not clutch_open:
@@ -649,6 +685,12 @@ func _substep(h: float) -> void:
 		else:
 			engine_torque = -p.engine_brake * clampf(input_rpm / p.redline, 0.0, 1.0)
 		extra_inertia = p.engine_inertia * ratio * ratio / n_driven
+	if harm:
+		engine_torque = harm.pull(engine_torque)
+		if harm.is_dead():
+			rpm = 0.0
+			engine_torque = 0.0
+			extra_inertia = 0.0
 	var axle_torque := engine_torque * ratio * p.drivetrain_eff
 
 	# --- wheel spin: drive, brakes and tyre, implicit so it is stable at any speed ---
@@ -667,22 +709,30 @@ func _substep(h: float) -> void:
 		var t_brake := pedal * abs_mod[i]
 		if i >= 2:
 			t_brake += handbrake * p.brake_force * radius[i] * 0.5
-		var inertia := _inertia[i] + (extra_inertia if _driven(i) else 0.0)
+		var cut := harm != null and harm.is_cut(i)            # nothing reaches this wheel any more
+		var inertia := _inertia[i] + (extra_inertia if _driven(i) and not cut else 0.0)
 		var vden := maxf(absf(vl[i]), V_MIN)
 		var w0 := omega[i]
 		var k0 := (w0 * radius[i] - vl[i]) / vden
 		var f0 := _tyre(i, k0, alpha[i]).x
 		var f1 := _tyre(i, k0 + 0.005, alpha[i]).x
 		var slope := maxf((f1 - f0) / 0.005, 0.0) * radius[i] / vden
-		var w_free := (inertia * w0 + h * (axle_torque * share - radius[i] * f0 + radius[i] * slope * w0)) / (inertia + h * radius[i] * slope)
+		var w_free := (inertia * w0 + h * ((0.0 if cut else axle_torque * share) - radius[i] * f0 + radius[i] * slope * w0)) / (inertia + h * radius[i] * slope)
 		var dw := t_brake * h / inertia
 		omega[i] = 0.0 if absf(w_free) <= dw else w_free - signf(w_free) * dw
+		if cut and _driven(i):
+			turning[i] += h * (axle_torque * share - 1.5 * turning[i]) / (STUB + extra_inertia)
+		else:
+			turning[i] = omega[i]
 	if n_driven == 4.0 and diff_on[1]:
 		_center(axle_torque, front_ratio, h, extra_inertia)
 	if diff_on[0]:
 		_diff(0, 1, p.front_diff, axle_torque * df * front_ratio, h, extra_inertia)
 	if diff_on[2]:
 		_diff(2, 3, p.rear_diff, axle_torque * (1.0 - df), h, extra_inertia)
+	for i in 4:
+		if harm == null or not harm.is_cut(i):
+			omega[i] = turning[i]
 
 	# --- forces on the body and the hubs ---
 	var f_up := 0.0                 # along the struts, carried by the sprung mass
@@ -699,6 +749,8 @@ func _substep(h: float) -> void:
 		# sand pushes back: more when soft or dug in, less when the wheel planes over it
 		var planing := lerpf(1.0, 0.6, smoothstep(4.0, 20.0, absf(vl[i])))
 		var crr := p.roll_firm * surfaces[i].roll * (1.0 + pow(vl[i] / 40.0, 2.0)) + p.roll_soft * soft[i] * planing + 1.8 * dig[i]
+		if harm:
+			crr += harm.drag(i, soft[i])
 		var roll := fz[i] * crr * clampf(vl[i] / 0.5, -1.0, 1.0)
 		if fz[i] > 0.0:      # pushing the water of a puddle aside, until the wheel planes over it
 			roll += surfaces[i].pool * signf(vl[i]) * minf(3.0 * vl[i] * vl[i], 1300.0)
@@ -716,6 +768,8 @@ func _substep(h: float) -> void:
 		torque += (n * -dist[i]).cross(side_f)        # side force acts at the contact patch
 		# shaft torque reacts on the body: gas lifts the nose, brakes drop it
 		var shaft := _inertia[i] * (omega[i] - w_old[i]) / h + radius[i] * t.x
+		if _driven(i) and brake < 0.05 and handbrake < 0.05:
+			twist[i] = maxf(twist[i], absf(shaft))
 		torque += axle_w[i] * shaft
 		spin_angle[i] = fmod(spin_angle[i] + omega[i] * h, TAU)
 
@@ -729,6 +783,7 @@ func _substep(h: float) -> void:
 				continue
 			var v := vel + ang_w.cross(r)
 			var vn := v.dot(fn)
+			knock[j] = maxf(knock[j], -vn)
 			# sand gives way and does not spring back: far less push on the way out,
 			# but the deeper, the harder, so nothing gets through it
 			var hard := 80000.0 * pen * (1.0 + 10.0 * pen) if vn < 0.0 else 14000.0 * pen
@@ -769,7 +824,7 @@ func _substep(h: float) -> void:
 	if tc:
 		var excess := 0.0
 		for i in 4:
-			if _driven(i) and fz[i] > 0.0:
+			if _driven(i) and fz[i] > 0.0 and (harm == null or not harm.is_cut(i)):
 				var over := kappa[i] * signf(ratio if ratio != 0.0 else 1.0) - p.tire_kappa_peak * peak[i] * 1.15
 				if absf(vl[i]) < 4.0 and absf(slip_speed[i]) < 1.2:
 					over = 0.0
@@ -791,7 +846,8 @@ func _stand(near: PackedFloat64Array) -> void:
 	var points := PackedVector3Array()       # where the body stands, and the ground's normal there
 	var out := PackedVector3Array()
 	for i in 4:
-		if near[i] > radius[i] - TYRE_FLAT + 0.05:
+		var flat := TYRE_FLAT if harm == null or harm.foot[i] == Damage.WHOLE else 0.03
+		if near[i] > radius[i] - flat + 0.05:
 			continue
 		var n := _plane_n[i]
 		var steep := n.dot(up)
@@ -800,7 +856,7 @@ func _stand(near: PackedFloat64Array) -> void:
 		var r := basis * _hub_local(i)
 		var axle := basis.x.rotated(up, -steer) if i < 2 else basis.x
 		var lean := n.dot(axle)
-		var deep := radius[i] * sqrt(maxf(1.0 - lean * lean, 0.0)) - TYRE_FLAT - (pos + r - _plane_p[i]).dot(n) - sink[i]
+		var deep := radius[i] * sqrt(maxf(1.0 - lean * lean, 0.0)) - flat - (pos + r - _plane_p[i]).dot(n) - sink[i]
 		if deep <= 0.0:
 			continue
 		# the wheel goes up into the body as long as there is room
@@ -883,26 +939,35 @@ func _lock_torque(kind: String, t_in: float, dw: float) -> float:
 func _diff(l: int, r: int, kind: String, t_in: float, h: float, extra_inertia: float) -> void:
 	if kind == "open" or not _driven(l):
 		return
-	var inertia := _inertia[l] + extra_inertia
-	var dw := omega[l] - omega[r]
+	var j_l := _at_shaft(l, extra_inertia)
+	var j_r := _at_shaft(r, extra_inertia)
+	var dw := turning[l] - turning[r]
 	var lock := _lock_torque(kind, t_in, dw)
-	var t := clampf(dw * inertia / (2.0 * h), -lock, lock)
-	omega[l] -= t * h / inertia
-	omega[r] += t * h / inertia
+	var t := clampf(dw / (h * (1.0 / j_l + 1.0 / j_r)), -lock, lock)
+	turning[l] -= t * h / j_l
+	turning[r] += t * h / j_r
+
+
+## What the gearbox has to turn at this end of the axle.
+func _at_shaft(i: int, extra_inertia: float) -> float:
+	return (_inertia[i] if harm == null or not harm.is_cut(i) else STUB) + extra_inertia
 
 
 ## Between the front and the rear axle, at the propeller shaft.
 func _center(t_in: float, front_ratio: float, h: float, extra_inertia: float) -> void:
 	if p.center_diff == "open":
 		return
-	var j_f := 2.0 * (_inertia[0] + extra_inertia) / (front_ratio * front_ratio)
-	var j_r := 2.0 * (_inertia[2] + extra_inertia)
-	var dw := (omega[0] + omega[1]) * 0.5 * front_ratio - (omega[2] + omega[3]) * 0.5
+	var j := [0.0, 0.0, 0.0, 0.0]
+	for i in 4:
+		j[i] = _at_shaft(i, extra_inertia)
+	var j_f: float = 4.0 / (1.0 / j[0] + 1.0 / j[1]) / (front_ratio * front_ratio)
+	var j_r: float = 4.0 / (1.0 / j[2] + 1.0 / j[3])
+	var dw := (turning[0] + turning[1]) * 0.5 * front_ratio - (turning[2] + turning[3]) * 0.5
 	var lock := _lock_torque(p.center_diff, t_in, dw)
 	var t := clampf(dw / (h * (1.0 / j_f + 1.0 / j_r)), -lock, lock)
 	for i in 2:
-		omega[i] -= t * h / j_f / front_ratio
-		omega[i + 2] += t * h / j_r
+		turning[i] -= t * h * front_ratio * 0.5 / j[i]
+		turning[i + 2] += t * h * 0.5 / j[i + 2]
 
 
 func _measure() -> void:
@@ -919,7 +984,7 @@ func _telemetry(dt: float) -> void:
 	var touching := frame_contact > 0.0
 	for i in 4:
 		touching = touching or fz[i] > 1.0
-		if _driven(i) and fz[i] > 0.0 and slip_speed[i] * signf(gear + 0.5) > 2.0 and absf(kappa[i]) > p.tire_kappa_peak * 1.5:
+		if _driven(i) and (harm == null or not harm.is_cut(i)) and fz[i] > 0.0 and slip_speed[i] * signf(gear + 0.5) > 2.0 and absf(kappa[i]) > p.tire_kappa_peak * 1.5:
 			wheelspin = true
 		if abs_mod[i] < 0.97 and brake > 0.05:
 			abs_active = true
