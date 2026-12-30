@@ -6,8 +6,9 @@ uniform sampler2D grain : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform mat4 to_car;                 // world to the carrier, y = 0 where the tracks stand
 uniform float crust = 0.0;           // 0 .. 1 mud on the hull
 uniform float caked = 0.0;           // 0 .. 1 mud on this part whatever its height (tracks, wheels)
+uniform float mired = -1.0;          // m, mud stood this high
 uniform float wash = -1.0;           // m, water stood this high a moment ago
-uniform vec3 mud_color = vec3(0.058, 0.041, 0.028);
+uniform vec3 mud_color = vec3(0.112, 0.080, 0.054);
 uniform float mud_wet = 1.0;
 uniform vec3 lit = vec3(0.0);
 global uniform float wetness;
@@ -21,7 +22,8 @@ varying vec3 ez;
 
 float packs(vec3 at, vec3 n) {
 	float low = 1.0 - smoothstep(0.35, 1.75, at.y);
-	return caked + crust * (0.45 + 1.0 * low + 0.18 * smoothstep(-2.0, 2.4, at.z)) + 0.10 * crust * max(n.y, 0.0);
+	float line = mired + 0.07 * sin(at.z * 5.3) * sin(at.z * 1.9 + at.x);
+	return 0.75 * smoothstep(line + 0.10, line - 0.04, at.y) + caked + crust * (0.45 + 1.0 * low + 0.18 * smoothstep(-2.0, 2.4, at.z)) + 0.10 * crust * max(n.y, 0.0);
 }
 
 void vertex() {

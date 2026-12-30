@@ -1,18 +1,20 @@
 class_name BogGround
 extends Node3D
-## Draws BogMap. Eight square grids around the camera, each twice as coarse as the one inside
+## Draws BogMap. Nine square grids around the camera, each twice as coarse as the one inside
 ## it, take their heights from pictures of the map on the graphics card, so a rut appears the
 ## moment a track has pressed it. The ruts come from Mudwork in two pictures: a fine one of
 ## 102 m around the camera and a coarse one of the whole map.
 
 const QUADS := 128
-const FINE := 0.1             # m between points of the finest grid
-const LEVELS := 8
+const FINE := 0.05            # m between points of the finest grid
+const LEVELS := 9
 const WINDOW := 1024          # points of the fine picture, one every Mudwork.CELL
 
 var map: BogMap
 var skin := ShaderMaterial.new()
 var water := ShaderMaterial.new()
+var clay := ShaderMaterial.new()      # clods
+var clods: ClodsLying
 var grain: NoiseTexture2D
 var _rings: Array[MeshInstance3D] = []
 var _fine_img: Image
@@ -35,7 +37,8 @@ func _init(on: BogMap) -> void:
 	grain.seamless = true
 	grain.generate_mipmaps = true
 	grain.noise = WorldField.stain_noise()
-	for m in [skin, water]:
+	clay.shader = load("res://scripts/crawler/clod.gdshader")
+	for m in [skin, water, clay]:
 		m.set_shader_parameter("grain", grain)
 	for t in ["t_soil:soil", "c_soil:soil_color", "t_mud:mud", "t_rock:rock"]:
 		skin.set_shader_parameter(t.get_slice(":", 0), load("res://assets/textures/%s.png" % t.get_slice(":", 1)))
@@ -48,7 +51,7 @@ func _init(on: BogMap) -> void:
 		node.material_override = skin
 		node.set_instance_shader_parameter("gap", FINE * (1 << l))
 		node.custom_aabb = AABB(Vector3(-2000, -20, -2000), Vector3(4000, 160, 4000))
-		if l > 1:
+		if l > 2:
 			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(node)
 		_rings.append(node)
@@ -62,6 +65,8 @@ func _init(on: BogMap) -> void:
 	sheet.position = Vector3(370, 0, 480)
 	sheet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(sheet)
+	clods = ClodsLying.new(clay)
+	add_child(clods)
 
 
 static func _picture(a: PackedFloat32Array, format: Image.Format, mips: bool) -> ImageTexture:
@@ -79,7 +84,7 @@ func _upload() -> void:
 	for i in top.size():
 		top[i] = map.bed[i] + map.mud[i]
 	var high := _picture(top, Image.FORMAT_RF, false)
-	for m in [skin, water]:
+	for m in [skin, water, clay]:
 		m.set_shader_parameter("t_high", high)
 	skin.set_shader_parameter("t_slope_x", _picture(map.slope_x, Image.FORMAT_RH, true))
 	skin.set_shader_parameter("t_slope_z", _picture(map.slope_z, Image.FORMAT_RH, true))
@@ -94,8 +99,9 @@ func _upload() -> void:
 	_far_img = Image.create(side, side, false, Image.FORMAT_RGH)
 	_far = ImageTexture.create_from_image(_far_img)
 	_empty = Image.create(Mudwork.SIDE, Mudwork.SIDE, false, Image.FORMAT_RGH)
-	skin.set_shader_parameter("t_rut", _fine)
-	skin.set_shader_parameter("t_far", _far)
+	for m in [skin, clay]:
+		m.set_shader_parameter("t_rut", _fine)
+		m.set_shader_parameter("t_far", _far)
 
 
 ## A flat square of QUADS x QUADS, corners at whole numbers, `free` squares left out each way
@@ -136,7 +142,9 @@ func update(dt: float, near: Vector3) -> void:
 	if _wait <= 0.0:
 		_wait = 0.033
 		_draw_ruts(near)
-	skin.set_shader_parameter("near", Vector2(near.x, near.z))
+	for m in [skin, clay]:
+		m.set_shader_parameter("near", Vector2(near.x, near.z))
+	clods.take(map.work, map)
 
 
 func _draw_ruts(near: Vector3) -> void:
@@ -182,6 +190,7 @@ func _draw_ruts(near: Vector3) -> void:
 
 ## All ruts are gone.
 func forget() -> void:
+	clods.forget()
 	_shown.clear()
 	_middle = Vector2i(1 << 20, 0)
 	_fine_img.fill(Color.BLACK)

@@ -13,6 +13,7 @@ const FADED := Color("f1e9d6b0")
 const FINE := 3.0
 
 static var _pics := {}
+static var _fonts := {}
 
 
 static func pic(name_: String) -> Texture2D:
@@ -21,12 +22,20 @@ static func pic(name_: String) -> Texture2D:
 	return _pics[name_]
 
 
+## Kept for good: a font that is let go after drawing takes its letters with it before they
+## are on the screen, and boxes are left. That was the loading screen.
+static func _font(name_: String) -> Font:
+	if not _fonts.has(name_):
+		_fonts[name_] = load("res://assets/ui/%s.ttf" % name_)
+	return _fonts[name_]
+
+
 static func plain() -> Font:
-	return load("res://assets/ui/pantograph.ttf")
+	return _font("pantograph")
 
 
 static func bold() -> Font:
-	return load("res://assets/ui/pantograph_bold.ttf")
+	return _font("pantograph_bold")
 
 
 ## A picture stretched over a rectangle, but not its edge: left, top, right, bottom in design

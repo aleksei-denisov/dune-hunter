@@ -11,7 +11,7 @@ extends Ground
 const SIZE := 768.0
 const CELL := 0.5
 const N := 1537                  # nodes per side
-const VERSION := 15              # change it when the map changes, or the old file is used
+const VERSION := 18              # change it when the map changes, or the old file is used
 const TRACK := 1.09              # m from the middle to an old rut
 const DRY := -1000.0
 
@@ -202,6 +202,7 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 	var d := absf(at.x)
 	var tread := 0.0
 	var steep_rock := 0.0
+	var water := DRY
 	if d < 34.0:
 		var i := int(at.y) % road.size()
 		var j := (i + 1) % road.size()
@@ -213,11 +214,15 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 		tread = smoothstep(3.6, 1.9, d + 0.9 * fine)
 		var m := road_mud[i].lerp(road_mud[j], t)
 		var patch := clampf(0.75 + 1.3 * _spots.get_noise_2d(x, z), 0.25, 1.6)
-		soft = lerpf(soft, m.x * patch, tread)
+		# down in the taiga the road has been churned knee-deep, on the rock there is little
+		soft = lerpf(soft, m.x * patch * lerpf(1.0, 2.0, smoothstep(0.30, 0.55, m.y)), tread)
 		liquid = lerpf(liquid, m.y, tread)
+		# water gathers in what is pressed deep, where the road is level
+		if tread > 0.0 and m.y > 0.42 and absf(road[j].y - road[i].y) < 0.10 and high > 0.5:
+			water = high + 0.25 * mid - lerpf(0.27, 0.16, m.y) + 0.10 * _spots.get_noise_2d(x * 0.5, z * 0.5 + 70.0)
 		# others have been here before
-		var rut := exp(-pow((d - TRACK) / 0.24, 2.0)) * clampf(0.7 + 1.5 * _spots.get_noise_2d(at.y * 2.0, 40.0 + signf(at.x) * 9.0), 0.0, 1.3)
-		h -= rut * minf(0.10 + m.x * 0.5, 0.24) * (1.0 - in_water)
+		var rut := exp(-pow((d - TRACK) / 0.32, 2.0)) * clampf(0.7 + 1.5 * _spots.get_noise_2d(at.y * 2.0, 40.0 + signf(at.x) * 9.0), 0.0, 1.3)
+		h -= rut * minf(0.10 + m.x * 0.6, 0.32) * (1.0 - in_water)
 		steep_rock = smoothstep(12.0, 22.0, high)
 		if steep_rock > 0.0:
 			# the climb is stone: steps, slabs, washed-out gutters
@@ -245,7 +250,6 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 			rocky = 1.0
 			soft = 0.0
 	# mud baths
-	var water := DRY
 	for b: Array in BATHS:
 		var bx: float = x - b[1]
 		var bz: float = z - b[2]
@@ -261,11 +265,12 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 		var inside := smoothstep(1.03, 0.62, e)
 		if inside > 0.0:
 			var deep: float = b[6] * inside * clampf(0.86 + 0.75 * _spots.get_noise_2d(x * 0.8, z * 0.8), 0.35, 1.3)
-			h = level + 0.07 * mid + 0.035 * fine + 0.05 * (1.0 - inside)
+			h = level + 0.07 * mid + 0.09 * fine + 0.13 * _spots.get_noise_2d(x * 1.7, z * 1.7 + 30.0) + 0.05 * (1.0 - inside)
 			soft = maxf(soft, deep + 0.05)
 			liquid = lerpf(liquid, b[7], inside)
 			rocky *= 1.0 - inside
-			water = level - 0.015
+			# the crust hides it: it stands lower and shows in the hollows and in every rut
+			water = level - lerpf(0.26, 0.12, smoothstep(0.65, 0.95, b[7])) + 0.17 * smoothstep(0.05, 0.40, _spots.get_noise_2d(x * 0.7 + 50.0, z * 0.7))
 		top = h
 	if h < 0.0:
 		water = DRY
@@ -437,6 +442,11 @@ func liquid(x: float, z: float) -> float:
 
 func rock(x: float, z: float) -> float:
 	return _mix(stony, x, z)
+
+
+## How much harder (+) or softer (-) the mud is here than all around, -1 .. 1.
+func stiff(x: float, z: float) -> float:
+	return clampf(_fine.get_noise_2d(x * 1.6, z * 1.6) * 2.2, -1.0, 1.0)
 
 
 ## Metres of open water over the ground: river and lake.

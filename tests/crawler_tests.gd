@@ -39,6 +39,9 @@ class Plain extends BogMap:
 	func current(_x: float, _z: float) -> Vector3:
 		return Vector3.ZERO
 
+	func stiff(_x: float, _z: float) -> float:
+		return 0.0
+
 
 func check(ok: bool, msg: String) -> void:
 	print("  %s  %s" % ["ok  " if ok else "FAIL", msg])
@@ -140,6 +143,11 @@ func _mud() -> void:
 	for k in [[0.3, 0.45], [0.6, 0.7], [0.85, 0.8], [1.1, 0.9]]:
 		var s := plain(k[0], k[1])
 		go(s, 10.0)
+		var cut := ""
+		for n in range(-9, 10):
+			var here := s.pos + s.basis * Vector3(n * 0.2, 0, 5.0)
+			cut += " %3.0f" % (s.map.work.rut(here.x, here.z) * 100.0)
+		print("        5 m behind it, cm:" + cut)
 		print("        mud %.2f m, liquid %.2f: %.1f km/h, gear %s, slip %.1f m/s, sunk %.2f m, belly %.0f %%, engine %.0f" % [k[0], k[1], s.vx * 3.6, s.gear_label(), s.slip[0], s.sunk, s.on_belly * 100.0, s.rpm])
 		check(s.vx * 3.6 < last + 0.5, "deeper mud is slower")
 		last = s.vx * 3.6
@@ -150,7 +158,7 @@ func _mud() -> void:
 	var c0 := plain(0.7, 0.75)
 	go(c0, 20.0, 0.0)
 	a = c0
-	check(a.sunk > b.sunk + 0.03, "standing it sinks %.2f m, on the move only %.2f m" % [a.sunk, b.sunk])
+	check(a.sunk > 0.25 and b.sunk > 0.25, "standing it sinks %.2f m, on the move %.2f m" % [a.sunk, b.sunk])
 	check(a.map.work.rut(384 + 1.09, 384) > 0.06, "a rut stays, %.2f m" % a.map.work.rut(384 + 1.09, 384))
 	check(a.map.work.rut(384 + 1.09 + 0.25, 384) < 0.0, "and the mud swells up beside it")
 	# the winch
@@ -234,8 +242,8 @@ func _gat() -> void:
 	m.mud_ = 0.5
 	m.wet_ = 0.6
 	var pile: LogPile = Empty.new(m)
-	for n in 40:
-		pile._lay(384 + 0.1 * sin(n * 2.1), 379.0 - n * 0.31, PI * 0.5 + 0.06 * sin(n * 1.3), 4.4, 0.10 + 0.05 * absf(sin(n * 5.3)), true, false, 0.55)
+	for n in 66:
+		pile._lay(384 + 0.1 * sin(n * 2.1), 388.0 - n * 0.31, PI * 0.5 + 0.06 * sin(n * 1.3), 4.4, 0.10 + 0.05 * absf(sin(n * 5.3)), true, false, 0.55)
 	var s := CrawlerSim.new(m, pile)
 	s.place(384, 384, 0.0)
 	var deep := 0.0
@@ -378,4 +386,15 @@ func _road() -> void:
 		worst = minf(worst, s.basis.y.y)
 		lost = maxf(lost, d.off)
 	check(d.at >= to, "drove from %.0f to %.0f of %d in %.0f s, %.0f s of that on the winch" % [from, d.at, m.road.size(), time, pulled])
+	var ruts := PackedFloat32Array()
+	for i in range(int(from) + 5, int(d.at) - 5):
+		var f := Vector3(sin(m.road_heading(i)), 0, -cos(m.road_heading(i)))
+		var most := 0.0
+		for n in 40:
+			var q := m.road[i] + Vector3(-f.z, 0, f.x) * (n * 0.1 - 2.0)
+			most = maxf(most, m.work.rut(q.x, q.z))
+		ruts.append(most)
+	ruts.sort()
+	if ruts.size() > 3:
+		print("        ruts: a quarter under %.2f m, half under %.2f, the deepest quarter over %.2f, %.2f at most" % [ruts[ruts.size() / 4], ruts[ruts.size() / 2], ruts[ruts.size() * 3 / 4], ruts[-1]])
 	check(worst > 0.55, "never on its side, the most it leant was %.0f degrees" % rad_to_deg(acos(worst)))

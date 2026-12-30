@@ -28,6 +28,7 @@ var caked := 0.22
 var burn := 0.0                   # 0 .. 1, the lamps take a moment
 var look := Vector2.ZERO          # rad, where the head is turned: right, up
 var _wash := -1.0
+var _mired := -1.0                # m, how high the mud has reached on the sides
 var _fresh := 1.0                 # how wet the mud on it is
 var _paint := ShaderMaterial.new()
 var _gear := ShaderMaterial.new()       # tracks and wheels
@@ -811,13 +812,16 @@ func draw(f: float) -> void:
 ## Mud gathers and is washed off, lamps, levers, glass. splashed = 0 .. 1, what lands on it now.
 func live(dt: float, splashed: float, on_glass: float, wet_glass: float) -> void:
 	var stir: float = (sim.stir[0] + sim.stir[1]) * 0.5
-	crust = clampf(crust + dt * (stir * 0.045 + splashed * 0.10 + sim.on_belly * absf(sim.vx) * 0.006), 0.0, 1.0)
-	caked = clampf(caked + dt * stir * 0.10, 0.0, 0.58)
+	crust = clampf(crust + dt * (stir * 0.045 + splashed * 0.10 + sim.on_belly * absf(sim.vx) * 0.012), 0.0, 1.0)
+	caked = clampf(caked + dt * stir * 0.16, 0.0, 0.72)
 	if sim.wade > 0.02:
 		var speed := 0.02 + 0.05 * absf(sim.vx)
 		caked = maxf(caked - dt * speed * 1.6, 0.05)
 		if sim.wade > 0.25:
 			crust = maxf(crust - dt * speed * sim.wade, 0.06)
+			_mired = maxf(_mired - dt * speed * 0.8, -1.0)
+	elif sim.sunk > 0.06:
+		_mired = maxf(_mired, minf(sim.sunk + 0.12, _mired + dt * 2.0 if _mired > 0.0 else 0.0))
 		_wash = maxf(_wash, sim.wade * 0.95 + 0.25)
 	_wash = maxf(_wash - dt * 0.02, -1.0)
 	crust = maxf(crust - dt * Look.rain * 0.0010, 0.0)
@@ -827,6 +831,7 @@ func live(dt: float, splashed: float, on_glass: float, wet_glass: float) -> void
 		m.set_shader_parameter("crust", crust * (0.35 if m == _gear else 1.0))
 		m.set_shader_parameter("caked", caked if m == _gear else 0.0)
 		m.set_shader_parameter("wash", _wash)
+		m.set_shader_parameter("mired", _mired)
 		m.set_shader_parameter("mud_wet", _fresh)
 	_cloth.set_shader_parameter("to_sun", Look.to_sun)
 	var on := Look.lamps_on()
@@ -837,7 +842,7 @@ func live(dt: float, splashed: float, on_glass: float, wet_glass: float) -> void
 	_paint.set_shader_parameter("lit", Vector3(6.5, 5.6, 4.0) * burn)
 	_amber.set_shader_parameter("lit", Vector3(2.4, 0.65, 0.04) * burn)
 	if on_glass > 0.0:
-		glass.hit(on_glass * dt, Color(0.068, 0.047, 0.031))
+		glass.hit(on_glass * dt, Color(0.115, 0.082, 0.055))
 	glass.update(dt, wet_glass)
 	for i in _panes.size():
 		_panes[i].set_shader_parameter("dirt", glass.picture())

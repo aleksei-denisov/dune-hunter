@@ -6,7 +6,7 @@ uniform sampler2D grain : repeat_enable, filter_linear_mipmap;
 uniform float film = 0.0;
 uniform float drops = 0.0;           // rain and water running down
 uniform bool plain = false;          // side windows: no picture, only film
-uniform vec3 mud_color = vec3(0.058, 0.041, 0.028);
+uniform vec3 mud_color = vec3(0.112, 0.080, 0.054);
 
 void fragment() {
 	vec4 on = plain ? vec4(0.0) : texture(dirt, UV);

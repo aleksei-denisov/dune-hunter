@@ -1,6 +1,7 @@
 shader_type spatial;
 // Forest floor, road, mud, rock of the off-road map. See BogGround.
 #include "bog_common.gdshaderinc"
+#include "bog_worked.gdshaderinc"
 
 uniform sampler2D t_slope_x : filter_linear_mipmap, repeat_disable;
 uniform sampler2D t_slope_z : filter_linear_mipmap, repeat_disable;
@@ -9,39 +10,25 @@ uniform sampler2D t_pool : filter_linear, repeat_disable;
 uniform sampler2D t_wet : filter_linear_mipmap, repeat_disable;
 uniform sampler2D t_stone : filter_linear_mipmap, repeat_disable;
 uniform sampler2D t_road : filter_linear_mipmap, repeat_disable;
-uniform sampler2D t_rut : filter_linear, repeat_enable;           // pressed, kneaded: 102 m around
-uniform sampler2D t_far : filter_linear, repeat_disable;          // the whole map, 0.8 m
-uniform sampler2D grain : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D t_soil : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D c_soil : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D t_mud : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D t_rock : repeat_enable, filter_linear_mipmap;
-uniform vec2 near;
 global uniform float wetness;
 
 instance uniform float gap = 0.1;
 instance uniform vec2 middle;
 instance uniform vec3 hole;
 
-const float SPAN = 102.4;
 varying vec3 place;
 varying float level_y;
-
-vec2 worked(vec2 p) {
-	vec2 w = max(abs(p - near) - 40.0, 0.0);
-	float close = 1.0 - clamp(max(w.x, w.y) / 4.0, 0.0, 1.0);
-	vec2 far = texture(t_far, p / 768.0).rg;
-	return mix(far, textureLod(t_rut, p / SPAN, 0.0).rg, close);
-}
-
-float lumps(vec2 p) {
-	return textureLod(grain, p * 0.55, 1.0).r + 0.35 * textureLod(grain, p * 1.5 + 0.3, 1.0).r - 0.68;
-}
 
 float surface(vec2 p, out float pool) {
 	vec2 w = worked(p);
 	float y = untouched(p) - w.r;
-	y += w.g * lumps(p) * 0.055;
+	// old mud has been churned before, rain has rounded it
+	float old = smoothstep(0.08, 0.30, textureLod(t_deep, on_map(p), 0.0).r) * smoothstep(0.35, 0.55, textureLod(t_wet, on_map(p), 0.0).r);
+	y += max(roughness_of(w), 0.055 * old * (1.0 - smoothstep(0.05, 0.2, w.r))) * lumps(p * mix(0.45, 1.0, clamp(w.g * 3.0, 0.0, 1.0)));
 	pool = textureLod(t_pool, on_map(p), 0.0).r;
 	return y;
 }
@@ -94,10 +81,18 @@ void fragment() {
 	float kneaded = clamp(w.g, 0.0, 1.0);
 	slope -= cut;
 	float sharp = 1.0 - smoothstep(0.01, 0.06, pixel);
+	float old_mud = smoothstep(0.08, 0.30, deep) * smoothstep(0.35, 0.55, wet) * (1.0 - clamp(w.g * 3.0, 0.0, 1.0)) * (1.0 - smoothstep(0.05, 0.2, w.r));
+	float crease = 0.0;
+	if (old_mud > 0.02 && dist < 60.0) {
+		float q = 0.06;
+		float l0 = lumps(p * 0.45);
+		crease = smoothstep(0.10, -0.55, l0) * old_mud;
+		slope += vec2(lumps((p + vec2(q, 0.0)) * 0.45) - l0, lumps((p + vec2(0.0, q)) * 0.45) - l0) / q * 0.055 * old_mud * (1.0 - smoothstep(30.0, 60.0, dist));
+	}
 	if (kneaded > 0.01 && dist < 45.0) {
-		float q = 0.07;
+		float q = 0.03;
 		float l0 = lumps(p);
-		slope += vec2(lumps(p + vec2(q, 0.0)) - l0, lumps(p + vec2(0.0, q)) - l0) / q * 0.055 * kneaded * smoothstep(0.02, 0.45, abs(normalize((INV_VIEW_MATRIX * vec4(VERTEX, 0.0)).xyz).y)) * (1.0 - smoothstep(20.0, 45.0, dist));
+		slope += vec2(lumps(p + vec2(q, 0.0)) - l0, lumps(p + vec2(0.0, q)) - l0) / q * roughness_of(w) * 0.8 * smoothstep(0.02, 0.45, abs(normalize((INV_VIEW_MATRIX * vec4(VERTEX, 0.0)).xyz).y)) * (1.0 - smoothstep(20.0, 45.0, dist));
 	}
 	vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
 
@@ -123,18 +118,31 @@ void fragment() {
 	paste = max(paste, kneaded);
 	float bare = max(max(road, paste), smoothstep(0.02, 0.12, abs(w.r)));
 	vec3 m = texture(t_mud, p / 5.0).rgb;
-	vec3 dirt = mix(vec3(0.112, 0.082, 0.054), vec3(0.070, 0.050, 0.033), wet) * mix(vec3(1.0), grit, 0.55) * (0.8 + 0.4 * mid);
-	vec3 slime = vec3(0.052, 0.037, 0.025) * (0.75 + 0.5 * fine) * mix(1.0, 0.8, kneaded);
+	vec3 dirt = mix(vec3(0.128, 0.094, 0.063), vec3(0.092, 0.067, 0.045), wet) * mix(vec3(1.0), grit, 0.55) * (0.8 + 0.4 * mid);
+	// clay: the crust is grey brown, what the tracks have torn up is lighter and fresher
+	vec3 slime = mix(vec3(0.082, 0.061, 0.043), vec3(0.128, 0.093, 0.064), kneaded * (0.55 + 0.45 * smoothstep(0.02, -0.12, w.r))) * (0.72 + 0.56 * fine);
+	float around = 0.25 * (worked(p + vec2(0.34, 0.0)).r + worked(p - vec2(0.34, 0.0)).r + worked(p + vec2(0.0, 0.34)).r + worked(p - vec2(0.0, 0.34)).r);
+	float down = smoothstep(0.02, 0.38, w.r - around + 0.25 * max(w.r, 0.0));          // down in a rut
+	slime *= (1.0 - 0.45 * down) * (1.0 - 0.45 * crease);
 	vec3 col = mix(floor_, dirt, bare);
 	col = mix(col, slime, paste);
 	// leaves lie on the road too, until it is kneaded
 	float fallen = smoothstep(0.72, 0.75, texture(grain, p / 0.83 + 0.13).r) * (1.0 - kneaded) * smoothstep(0.45, 0.7, mid) * (1.0 - 0.7 * paste) * sharp;
 	col = mix(col, vec3(0.21, 0.125, 0.045) * (0.6 + 0.8 * tiny), fallen * bare * 0.85);
 	g = mix(g, (m.rg - 0.5) * 0.5 + (s.rg - 0.5) * 0.25, paste);
+	if (kneaded > 0.01) {        // torn open: crumbs, roots, cracks
+		vec2 q = p + vec2(w.r * 0.6, w.r * 0.35);        // or it would be drawn out along the walls
+		vec3 crumb = texture(t_soil, q / 0.85).rgb;
+		vec3 torn = texture(t_mud, q / 1.4).rgb;
+		float dry = kneaded * (1.0 - 0.75 * down);
+		g += ((crumb.rg - 0.5) * 1.5 + (torn.rg - 0.5) * 1.3) * dry;
+		vec3 dirt_ = texture(c_soil, q / 0.85).rgb;
+		col *= mix(1.0, clamp(0.30 + 1.45 * dirt_.g, 0.45, 1.35), dry * 0.9);
+	}
 	float rough = mix(0.96, 0.62, bare * 0.5 + paste * 0.35);
-	rough = mix(rough, mix(0.38, 0.55, kneaded), paste * smoothstep(0.15, 0.95, 0.35 * fine + 0.65 * mid + 0.25 * kneaded));
+	rough = mix(rough, mix(0.38, mix(0.58, 0.34, down), kneaded), paste * smoothstep(0.15, 0.95, 0.35 * fine + 0.65 * mid + 0.25 * kneaded));
 	float gloss = mix(0.18, 0.34, paste);
-	float ao = 1.0 - 0.35 * smoothstep(0.0, 0.35, w.r) * (1.0 - smoothstep(0.35, 0.7, wet * 0.2));
+	float ao = (1.0 - 0.6 * down) * (1.0 - 0.35 * kneaded * smoothstep(0.15, -0.35, lumps(p)) * sharp);
 
 	// rain
 	float damp = wetness * (0.65 + 0.4 * big);
@@ -174,7 +182,7 @@ void fragment() {
 		float cover = smoothstep(0.0, 0.05, full);
 		vec2 t = p * 0.35 + TIME * vec2(0.013, 0.009);
 		vec2 rip = vec2(texture(grain, t).r - texture(grain, t + vec2(0.012, 0.0)).r, texture(grain, t).r - texture(grain, t + vec2(0.0, 0.012)).r);
-		vec3 broth = mix(vec3(0.060, 0.044, 0.028), vec3(0.030, 0.023, 0.016), smoothstep(0.03, 0.35, full));
+		vec3 broth = mix(vec3(0.125, 0.091, 0.061), vec3(0.074, 0.054, 0.036), smoothstep(0.03, 0.40, full));
 		col = mix(col, broth, cover * 0.92);
 		bumpy = normalize(mix(bumpy, vec3(rip.x * 0.10, 1.0, rip.y * 0.10), cover));
 		rough = mix(rough, mix(0.06, 0.24, paste), cover * cover * cover);

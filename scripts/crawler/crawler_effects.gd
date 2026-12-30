@@ -17,7 +17,7 @@ var _next := 0
 var _gone := 0.0
 var _earth := ShaderMaterial.new()
 var _wave := 0.0
-const MUD := Color(0.062, 0.044, 0.029)
+const MUD := Color(0.118, 0.084, 0.056)
 
 
 func _init(car: CrawlerSim, grain: Texture2D, sheet: ShaderMaterial) -> void:

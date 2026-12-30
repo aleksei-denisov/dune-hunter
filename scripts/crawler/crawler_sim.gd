@@ -368,7 +368,8 @@ func _read_soil(x: float, z: float, s: Soil, pressed: float) -> void:
 	s.pressed = pressed
 	var w := s.wet
 	# what the mud itself can do
-	var bear := lerpf(62000.0, 2600.0, pow(w, 0.70)) + lerpf(150000.0, 15000.0, pow(w, 0.7)) * maxf(pressed, 0.0)
+	var bear := 62000.0 * exp(-4.17 * pow(w, 1.33)) + 150000.0 * exp(-3.58 * pow(w, 1.57)) * maxf(pressed, 0.0)
+	bear *= 1.0 + 0.55 * map.stiff(x, z)       # never the same on both sides: it rocks its way through
 	if pressed < 0.0:
 		bear *= 0.5                       # heaped up and loose
 	var k := lerpf(1.3e6, 0.20e6, minf(w * 1.3, 1.0))
@@ -380,7 +381,7 @@ func _read_soil(x: float, z: float, s: Soil, pressed: float) -> void:
 	s.k = lerpf(k, 1.8e6, through)
 	s.coh = lerpf(coh, 3800.0, through)
 	s.tan_ = lerpf(tan_, lerpf(0.70, 0.46, w), through)
-	s.flow = lerpf(260000.0, 9000.0, pow(w, 0.45))
+	s.flow = 260000.0 * exp(-4.2 * pow(w, 0.78))
 	s.shear = lerpf(0.024, 0.055, w)
 	if s.rock > 0.01:
 		s.k = lerpf(s.k, 4.0e6, s.rock)
@@ -559,8 +560,8 @@ func _substep(h: float) -> void:
 			var buried := clampf(s.pressed, 0.0, 0.6)
 			f.y += -v.dot(across) * buried * 900.0
 			# grousers throw mud back like paddles: spinning pushes a little, and digs a lot
-			f.x += clampf(vs.x, -5.0, 5.0) * s.wet * buried * 245.0
-			var drag := buried * PITCH * 2.0 * s.wet * (420.0 + 520.0 * absf(v.dot(way)))
+			f.x += clampf(vs.x, -5.0, 5.0) * s.wet * buried * 480.0
+			var drag := buried * PITCH * 2.0 * s.wet * (240.0 + 560.0 * absf(v.dot(way)))
 			drag += s.wet * s.wet * minf(s.deep, 0.8) * (80.0 + 300.0 * absf(v.dot(way)))     # stirring it takes power
 			var force := norm * load_n + way * f.x + across * f.y - way * drag * clampf(v.dot(way) / 0.2, -1.0, 1.0)
 			ground[side] += f.x
@@ -1029,7 +1030,7 @@ func _knead(dt: float) -> void:
 			# a slipping track carries mud away from under itself
 			var dug := 0.0
 			if s.pressed < s.deep - 0.02:
-				dug = 0.022 * minf(absf(spin), 3.0) * (0.25 + 0.75 * s.wet) * minf(press / 15000.0, 1.0)
+				dug = 0.040 * minf(absf(spin), 3.0) * (0.25 + 0.75 * s.wet) * minf(press / 15000.0, 1.0) * (1.0 - 0.85 * smoothstep(0.35, 0.80, s.pressed))
 			rate = minf(rate, 1.6) + dug
 			var by := minf(rate * dt, 0.05)
 			var move := absf(vx) + absf(spin)
@@ -1051,7 +1052,7 @@ func _knead(dt: float) -> void:
 		var press := _pressed_by[PATCHES * 2 + i]
 		if press <= 0.0 or (_stamp / 2 + i) % 4 != 0 or s.rock > 0.5:
 			continue
-		var rate := maxf(press - s.bear * 0.7, 0.0) / s.flow
+		var rate := maxf(press - s.bear * 0.7 - 15000.0 * maxf(s.pressed, 0.0), 0.0) / s.flow     # and it floats in the mud
 		if rate * dt < 0.00005:
 			continue
 		var r := basis * _belly_spot(i)

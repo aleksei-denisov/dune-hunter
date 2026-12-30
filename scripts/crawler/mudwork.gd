@@ -21,6 +21,7 @@ class Square extends RefCounted:
 
 var map: BogMap
 var squares := {}                 # Vector2i -> Square
+var clods := PackedVector3Array() # turned out since the last look: x, z, size
 var moved := 0.0                  # m3 of mud pushed around so far
 var _last_key := Vector2i(1 << 30, 0)
 var _last: Square
@@ -82,7 +83,7 @@ func kneaded(x: float, z: float) -> float:
 func press(ix: int, iz: int, by: float, knead: float, floor_: float) -> void:
 	var s := _made(ix >> 6, iz >> 6)
 	var c := ((iz & 63) * SIDE + (ix & 63)) * 2
-	s.a[c] = clampf(s.a[c] + by, -0.42, maxf(floor_, s.a[c]))
+	s.a[c] = clampf(s.a[c] + by, minf(-0.27, s.a[c]), maxf(floor_, s.a[c]))
 	s.a[c + 1] = minf(s.a[c + 1] + knead, 1.0)
 	s.fresh = true
 	s.restless = 14.0
@@ -97,10 +98,10 @@ func roll(a: Vector2, b: Vector2, half: float, by: float, knead: float, floor_: 
 		return
 	way /= long
 	var side := Vector2(-way.y, way.x)
-	var reach := half + 0.34
+	var reach := half + 0.48
 	var lo := Vector2(minf(a.x, b.x), minf(a.y, b.y)) - Vector2.ONE * reach
 	var hi := Vector2(maxf(a.x, b.x), maxf(a.y, b.y)) + Vector2.ONE * reach
-	var swell := by * half * 2.0 * 0.62 / (2.0 * 0.30) if by > 0.0 else 0.0
+	var swell := by * half * 2.0 * 0.95 / (2.0 * 0.38) if by > 0.0 else 0.0
 	moved += by * long * half * 2.0
 	for iz in range(floori(lo.y / CELL), floori(hi.y / CELL) + 1):
 		for ix in range(floori(lo.x / CELL), floori(hi.x / CELL) + 1):
@@ -111,11 +112,16 @@ func roll(a: Vector2, b: Vector2, half: float, by: float, knead: float, floor_: 
 			var d := absf(p.dot(side))
 			if d < half:
 				press(ix, iz, by, knead, floor_)
-			elif swell > 0.0 and d < half + 0.32:
+			elif swell > 0.0 and d < half + 0.46:
 				# uneven, like real mud
-				var lump := 0.35 + 1.3 * fposmod(sin(ix * 12.9898 + iz * 78.233) * 43758.5453, 1.0)
-				press(ix, iz, -swell * lump * (1.0 - (d - half) / 0.36), knead * 0.6, 0.0)
+				var lump := 0.65 + 0.7 * fposmod(sin(ix * 12.9898 + iz * 78.233) * 43758.5453, 1.0)
+				press(ix, iz, -swell * lump * (1.25 - (d - half) / 0.40), knead * 0.8, 0.0)
+				if clods.size() < 400 and randf() < swell * 1.6:
+					clods.append(Vector3((ix + randf()) * CELL, (iz + randf()) * CELL, 0.018 + 0.075 * pow(randf(), 2.6)))
 	if throw_back != Vector2.ZERO:
+		if clods.size() < 400 and randf() < 0.30:
+			var far := a + throw_back * randf_range(0.6, 3.2) + side * randf_range(-0.7, 0.7)
+			clods.append(Vector3(far.x, far.y, 0.015 + 0.05 * pow(randf(), 2.0)))
 		for n in 3:
 			var q := a + throw_back * (0.4 + 0.35 * n) + side * (0.12 * (n - 1))
 			press(floori(q.x / CELL), floori(q.y / CELL), -by * 0.8, knead, 0.0)
@@ -137,8 +143,8 @@ func settle(dt: float) -> void:
 	if wet < 0.15:
 		s.restless = 0.0
 		return
-	var flow := minf(0.02 + 0.30 * wet * wet, 0.24)
-	var hold := lerpf(0.085, 0.010, wet)           # a step this high between two cells stays
+	var flow := minf(0.02 + 0.22 * wet * wet, 0.20)
+	var hold := lerpf(0.30, 0.012, smoothstep(0.35, 1.0, wet))     # a step this high between two cells stays
 	var old := s.a
 	var now := old.duplicate()
 	var most := 0.0
@@ -184,6 +190,7 @@ func _add(ix: int, iz: int, by: float) -> void:
 func clear() -> void:
 	squares.clear()
 	_queue.clear()
+	clods.clear()
 	_last = null
 	_last_key = Vector2i(1 << 30, 0)
 	moved = 0.0
