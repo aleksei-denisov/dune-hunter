@@ -28,8 +28,7 @@ func _set_busy(on: bool) -> void:
 
 func _gui_input(e: InputEvent) -> void:
 	if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT and e.pressed:
-		if not busy:
-			taken.emit()
+		taken.emit()
 		accept_event()
 
 
@@ -62,7 +61,7 @@ func _draw() -> void:
 				line.append(c + Vector2(sin(a) * r * (1.06 + 0.02 * (i % 2)), -cos(a) * r + (r - 30.0) * 0.75 + 2.0 * sin(a * 2.0 + i)))
 			_rubber(line, 8.0)
 		_nozzle(c)
-	var word := "моется" if busy else "помыть  F"
+	var word := "быстрее  F" if busy else "помыть  F"
 	var box := Rect2(size.x * 0.5 - 54.0, size.y - 27.0, 108.0, 25.0)
 	Shop.lay(self, "tape_sand", box, 4.0)
 	draw_string(Shop.bold() if _over else Shop.plain(), box.position + Vector2(0, 18), word, HORIZONTAL_ALIGNMENT_CENTER, box.size.x, 16, Color("3a2212"))

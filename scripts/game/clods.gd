@@ -191,16 +191,31 @@ func shake_off(share: float, at: Transform3D) -> void:
 		if _grown[i] <= 0.0:
 			continue
 		_less -= 1.0
-		held -= 1
-		var place := at * _spots[i].origin
-		var out := at.basis * _spots[i].basis.y
-		var speed := sim.vel + sim.basis * sim.ang.cross(_spots[i].origin) + out * _dice.randf_range(0.4, 1.6)
-		_off.set_instance_color(_next, _color[i])
-		_fly = _fly.filter(func(f): return f[0] != _next)
-		_fly.append([_next, place, speed, _size[i] * (0.35 + 0.65 * _grown[i]), 2.5, _dice.randf() * TAU])
-		_next = (_next + 1) % LOOSE
-		_grown[i] = 0.0
-		_show(i)
+		_let_go(i, at)
+
+
+func _let_go(i: int, at: Transform3D) -> void:
+	held -= 1
+	var place := at * _spots[i].origin
+	var out := at.basis * _spots[i].basis.y
+	var speed := sim.vel + sim.basis * sim.ang.cross(_spots[i].origin) + out * _dice.randf_range(0.4, 1.6)
+	_off.set_instance_color(_next, _color[i])
+	_fly = _fly.filter(func(f): return f[0] != _next)
+	_fly.append([_next, place, speed, _size[i] * (0.35 + 0.65 * _grown[i]), 2.5, _dice.randf() * TAU])
+	_next = (_next + 1) % LOOSE
+	_grown[i] = 0.0
+	_show(i)
+
+
+## The washer takes off what its jet has passed. mask: see Washer.mask.
+func rinse(mask: Vector4, belly: float, at: Transform3D) -> void:
+	for i in MANY:
+		if _grown[i] <= 0.0:
+			continue
+		var p := _spots[i].origin
+		var y := p.y - belly - mask.x
+		if y > mask.y or (y > -mask.y and (mask.z - p.z) * mask.w > 0.0):
+			_let_go(i, at)
 
 
 func rebase(dx: float, dz: float) -> void:

@@ -304,11 +304,12 @@ func _process(dt: float) -> void:
 	_keep_window()
 	if garage.visible:
 		var wet := view.washing >= 0.0
-		if proving.hold and not wet:
+		if proving.hold and not wet and view.dripped():
 			proving.hold = false
 			proving.restart()
 		garage.hose.busy = wet
-		sound.hose = move_toward(sound.hose, float(wet), dt * 4.0)
+		sound.hose = move_toward(sound.hose, float(wet), dt * (4.0 if wet else 1.5))
+		sound.struck = move_toward(sound.struck, float(wet and view.washer.hit), dt * 9.0)
 		proving.frame(dt, camera, Vector2(Garage.PANEL / garage.size.x, (Garage.LOW - Garage.HEAD) / garage.size.y))
 		sound.update(proving.now.sim, dt)
 		_air(dt, proving.now.sim.vel)
@@ -357,6 +358,7 @@ func _air(dt: float, vel: Vector3) -> void:
 ## The hose in the setup: the buggy stands still under it.
 func _wash() -> void:
 	if view.washing >= 0.0:
+		view.wash()                # hurry up
 		return
 	proving.restart()
 	proving.hold = true

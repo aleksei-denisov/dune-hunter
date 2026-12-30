@@ -24,10 +24,11 @@ var crust := float(OS.get_environment("DH_MUD"))     # 0 .. 1, mud or snow packe
 var crust_color := Color(0.16, 0.085, 0.045)
 var _crust_wet := 1.0
 signal washed
-const WASH := 3.6             # s from the roof to the wheels
+const WASH := 12.0            # s from the roof to the wheels
 var washing := -1.0           # 0 .. 1 while the hose is on it
 var _soaked := 0.0
-var _jet: GPUParticles3D
+var _hurry := false
+var washer: Washer
 var _hubs: Array[Node3D] = []
 var _spinners: Array[Node3D] = []
 var _links: Array = []        # per wheel, see _wheel
@@ -100,6 +101,8 @@ func _init(car: BuggySim) -> void:
 	clods.throw_on(dust, _dust_color.darkened(0.3))
 	for i in 4:
 		_wheel(i)
+	washer = Washer.new(grain)       # from the start, so that its shaders are ready when it is wanted
+	add_child(washer)
 	snap()
 
 
@@ -854,7 +857,9 @@ func dust_color() -> Color:
 
 ## Every frame: engine at work, dust settling. dt in s.
 func live(dt: float) -> void:
-	_turn = fmod(_turn + minf(sim.rpm / 60.0 * TAU, 40.0) * dt, TAU * 50.0)
+	var runs := washing < 0.0             # nobody washes a running engine
+	if runs:
+		_turn = fmod(_turn + minf(sim.rpm / 60.0 * TAU, 40.0) * dt, TAU * 50.0)
 	for p in _pulleys:
 		p.rotation.z = -_turn * float(p.get_meta("ratio"))
 	var shake := 0.0012 * clampf(1.6 - sim.rpm / 3500.0, 0.25, 1.0)
@@ -929,72 +934,56 @@ func live(dt: float) -> void:
 	gauges.live(dt)
 
 
-## The hose: water from the roof down to the wheels, the dirt runs off with it.
+## The pressure washer goes over it. Called again it hurries.
 func wash() -> void:
-	if washing < 0.0:
-		washing = 0.0
-		if _jet == null:
-			_jet = _hose()
-			_shell.add_child(_jet)
-		_jet.emitting = true
+	if washing >= 0.0:
+		_hurry = true
+		return
+	washing = 0.0
+	_hurry = false
+	driver.hide()              # nobody sits in it now
+	washer.belly = _y0()
+	washer.floor_y = sim.hub_local(2).y - sim.radius[2]
+	washer.dirt = clampf(maxf(dust * 0.6, crust * 1.3), 0.0, 1.0)
+	washer.mud = _dust_color.lerp(crust_color, clampf(crust * 2.0, 0.0, 1.0))
+	washer.start(self)
+
+
+## It stands for another moment, and the water runs off.
+func dripped() -> bool:
+	return _soaked < 0.94
 
 
 func _wash(dt: float) -> void:
-	_soaked = maxf(_soaked - dt / 14.0, 0.0)
-	var level := 9.0
+	_soaked = maxf(_soaked - dt / 40.0, 0.0)
+	var jet := Vector4.ZERO
 	if washing >= 0.0:
-		washing += dt / WASH
-		level = lerpf(1.45, -0.75, washing)
-		clods.shake_off(minf(dt * 1.6, 1.0), global_transform * _shell.transform)
-		var m := _jet.draw_pass_1.surface_get_material(0) as StandardMaterial3D
-		m.albedo_color = Color(0.86, 0.93, 1.0) * clampf(Look.day.get_luminance() * 1.1, 0.05, 1.0)
-		m.albedo_color.a = 0.75
+		washing += dt / WASH * (6.0 if _hurry else 1.0)
+		jet = Washer.mask(washing)
+		washer.spray(washing, dt, get_viewport().get_camera_3d().global_transform)
+		clods.rinse(jet, _y0(), global_transform * _shell.transform)
 		if washing >= 1.0:
-			washing = -1.0
-			level = 9.0
-			_soaked = 1.0
-			_jet.emitting = false
-			dust = 0.0
-			crust = 0.0
-			clods.clear()
-			driver.goggles = 0.0
-			driver.clods = 0.0
-			driver.caked = 0.0
-			driver.water = 0.0
-			washed.emit()
+			_washed_off()
+			jet = Vector4.ZERO
+	else:
+		washer.rest(dt, on_show)
 	for m in [_mat, _brake_mat]:
-		m.set_shader_parameter("washed", level)
-		m.set_shader_parameter("soaked", _soaked)
+		m.set_shader_parameter("jet", jet)
+		m.set_shader_parameter("soaked", smoothstep(0.0, 0.6, _soaked))
 
 
-func _hose() -> GPUParticles3D:
-	var e := GPUParticles3D.new()
-	e.amount = 900
-	e.lifetime = 0.55
-	e.local_coords = true
-	e.position = Vector3(0, _y0() + 1.75, 0.1)
-	e.visibility_aabb = AABB(Vector3(-3, -4, -4), Vector3(6, 6, 8))
-	var pm := ParticleProcessMaterial.new()
-	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-	pm.emission_box_extents = Vector3(0.75, 0.05, 1.75)
-	pm.direction = Vector3(0, -1, 0)
-	pm.spread = 14.0
-	pm.initial_velocity_min = 3.0
-	pm.initial_velocity_max = 5.5
-	pm.scale_min = 0.5
-	pm.scale_max = 1.3
-	e.process_material = pm
-	var q := QuadMesh.new()
-	q.size = Vector2(0.20, 0.42)
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	m.albedo_texture = SandEffects._drops()
-	q.material = m
-	e.draw_pass_1 = q
-	e.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	return e
+func _washed_off() -> void:
+	washing = -1.0
+	_soaked = 1.0
+	dust = 0.0
+	crust = 0.0
+	clods.clear()
+	driver.goggles = 0.0
+	driver.clods = 0.0
+	driver.caked = 0.0
+	driver.water = 0.0
+	driver.show()
+	washed.emit()
 
 
 func _paint_dust() -> void:

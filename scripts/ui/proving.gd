@@ -25,6 +25,7 @@ var _at := Vector3.ZERO
 var _from := {"pos": Vector3.ZERO, "rot": Quaternion.IDENTITY}
 var _game: BuggySim
 var hold := false             # it stands still, to be washed
+var _close := 0.0             # 0 .. 1, the camera steps up to the washing
 var _light := CameraAttributesPractical.new()
 
 
@@ -155,7 +156,8 @@ func frame(dt: float, camera: Camera3D, shift: Vector2) -> void:
 	var way := _view.sim.vel
 	var turn := atan2(way.x, -way.z) if kind == "turn" and Vector2(way.x, way.z).length() > 3.0 else 0.0
 	var b := Basis(Vector3.UP, PI - orbit.x * PI - turn) * Basis(Vector3.RIGHT, -orbit.y)
-	var eye := _at + b.z * far * 1.35
+	_close = move_toward(_close, float(hold), dt / 1.1)
+	var eye := _at + b.z * lerpf(far, minf(far, 5.0), smoothstep(0.0, 1.0, _close)) * 1.35
 	eye.y = maxf(eye.y, now.sim.ground.height(eye.x, eye.z) + 0.25)
 	camera.transform = Transform3D(b, eye)
 	# the buggy stands in the middle of the free part of the screen, without a slanted view
@@ -287,5 +289,6 @@ func _lay(track: Ground) -> MeshInstance3D:
 	mesh.surface_set_material(0, _sand)
 	var node := MeshInstance3D.new()
 	node.mesh = mesh
+	node.layers = 1 | 1 << 19         # takes the wet stain of the washer
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	return node

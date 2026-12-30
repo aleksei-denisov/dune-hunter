@@ -18,6 +18,7 @@ var _stop_wait := 0.0
 
 
 var hose := 0.0               # 1 while the buggy is washed
+var struck := 0.0             # 1 while the jet beats on it, 0 past it
 
 
 func _init() -> void:
@@ -27,9 +28,38 @@ func _init() -> void:
 		names.append("flat4_%d_coast" % a)
 	for n in names:
 		_loops[n] = _player(n)
+	_loops["jet"] = AudioStreamPlayer.new()
+	_loops["jet"].stream = _hiss()
+	add_child(_loops["jet"])
 	for n in ["impact", "shift", "vent"]:
 		_shots[n] = _player(n)
 	_shots["thud"] = _player("impact")
+
+
+## The washer: the hiss of a narrow jet over the hum of its pump. One second, made here.
+static func _hiss() -> AudioStreamWAV:
+	var rate := 32000
+	var dice := RandomNumberGenerator.new()
+	dice.seed = 8
+	var data := PackedByteArray()
+	data.resize(rate * 2)
+	var low := 0.0
+	var mid := 0.0
+	for i in rate:
+		var x := dice.randf_range(-1.0, 1.0)
+		low += (x - low) * 0.18
+		mid += (x - mid) * 0.62
+		var t := float(i) / rate
+		var pump := sin(t * TAU * 98.0) * 0.10 + sin(t * TAU * 196.0) * 0.06 + sin(t * TAU * 49.0) * 0.07 + sin(t * TAU * 392.0) * 0.02
+		var flutter := 1.0 + 0.10 * sin(t * TAU * 7.0) + 0.06 * sin(t * TAU * 23.0)
+		data.encode_s16(i * 2, int(clampf(((mid - low) * 0.75 + low * 0.25) * flutter * 0.7 + pump, -1.0, 1.0) * 30000.0))
+	var s := AudioStreamWAV.new()
+	s.format = AudioStreamWAV.FORMAT_16_BITS
+	s.mix_rate = rate
+	s.data = data
+	s.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	s.loop_end = rate
+	return s
 
 
 func _player(n: String) -> AudioStreamPlayer:
@@ -65,8 +95,8 @@ func update(sim: BuggySim, dt: float) -> void:
 	_rpm = lerpf(_rpm, clampf(sim.rpm, p.idle_rpm, p.redline + 100.0), 1.0 - exp(-dt * 30.0))
 	var rev := clampf((_rpm - p.idle_rpm) / (p.redline - p.idle_rpm), 0.0, 1.0)
 	var demand := sim.throttle * sim.tc_factor * (0.1 if sim.shifting() else 1.0)
-	var drive := demand * (0.22 + 0.26 * sqrt(rev))
-	var coast := (0.14 + 0.11 * rev) * (1.0 - 0.7 * demand)
+	var drive := demand * (0.22 + 0.26 * sqrt(rev)) * (1.0 - hose)
+	var coast := (0.14 + 0.11 * rev) * (1.0 - 0.7 * demand) * (1.0 - hose)      # off while it is washed
 	for i in 4:
 		var a: float = ANCHORS[i]
 		var w := 1.0
@@ -95,7 +125,8 @@ func update(sim: BuggySim, dt: float) -> void:
 	_loop("skid", 0.22 * scrub, 0.8 + v / 120.0)
 	_loop("grass", contact * (1.0 - 0.85 * paved) * (0.24 * smoothstep(0.3, 16.0, v) + 0.16 * smoothstep(1.0, 10.0, slip)), 0.6 + v / 60.0 + slip / 60.0)
 	_loop("wind", 0.24 * smoothstep(6.0, 45.0, v) + 0.22 * Look.storm, 0.7 + v / 70.0)
-	_loop("rain", maxf(0.20 * Look.rain, 0.55 * hose), 1.0 + 0.5 * hose)
+	_loop("rain", maxf(0.20 * Look.rain, 0.62 * hose * struck), 1.0 + 0.7 * hose)
+	_loop("jet", 0.30 * hose * (1.0 - 0.25 * struck), 1.0)
 	_loop("turbo", 0.09 * minf(sim.boost, 2.0) * (0.3 + 0.7 * rev), 0.5 + 0.4 * sim.boost + 0.4 * rev)
 	# lifting off with the turbo spun up opens the vent
 	_pressure = maxf(sim.boost, _pressure - dt * 2.5)

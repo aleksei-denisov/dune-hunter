@@ -9,7 +9,7 @@ uniform sampler2D hide : repeat_enable, filter_linear_mipmap;     // pores of le
 uniform mat4 to_car;                 // world to the buggy's own frame, y = 0 at its belly
 uniform float dust = 0.0;            // 0 washed .. 1 a long day in the dunes
 uniform vec3 dust_color = vec3(0.5, 0.35, 0.2);
-uniform float washed = 9.0;          // m above the belly, clean from here up: the water comes from above
+uniform vec4 jet = vec4(0.0);         // the washer (see Washer.mask): row, half its height, how far along, which way; half 0 = off
 uniform float soaked = 0.0;          // 1 = dripping after the wash
 uniform vec3 to_sun = vec3(0.0, 1.0, 0.0);
 uniform vec3 lit = vec3(0.0);        // light of the lamps of this part
@@ -32,6 +32,16 @@ float cabin(vec3 at) {
 	return (1.0 - smoothstep(0.30, 0.40, abs(at.x))) * smoothstep(-1.05, -0.85, at.z) * (1.0 - smoothstep(0.65, 0.85, at.z)) * smoothstep(0.10, 0.20, at.y);
 }
 
+// 1 where the jet has been: all rows above, and this row behind it
+float rinsed(vec3 at, float rag) {
+	if (jet.y <= 0.0) {
+		return 0.0;
+	}
+	float above = smoothstep(-0.03, 0.05, at.y - jet.x - jet.y + rag * 0.5);
+	float row = smoothstep(-0.03, 0.05, at.y - jet.x + jet.y + rag * 0.5);
+	return max(above, row * smoothstep(-0.05, 0.07, (jet.z - at.z) * jet.w + rag));
+}
+
 float packs(vec3 at, float up) {
 	return 0.95 + 0.45 * (1.0 - smoothstep(0.0, 1.1, at.y)) + 0.15 * smoothstep(-1.6, 1.7, at.z) + 0.22 * max(up, 0.0) - 0.55 * cabin(at);
 }
@@ -50,7 +60,7 @@ void vertex() {
 		thick *= (1.0 - smoothstep(1.45, 1.6, car.y));       // the whip stays thin
 		// gloves and sleeves would swell, a case would grow through its own screen
 		thick *= COLOR.a < 0.98 || CUSTOM0.w > 1.5 ? 0.0 : 1.0 - 0.75 * cabin(car);
-		thick *= 1.0 - smoothstep(washed - 0.1, washed + 0.1, car.y);
+		thick *= 1.0 - rinsed(car, 0.0);
 		VERTEX += NORMAL * thick;
 	}
 	ex = MODELVIEW_NORMAL_MATRIX[0];
@@ -134,8 +144,15 @@ void fragment() {
 	float low = 1.0 - smoothstep(-0.05, 0.75, car.y);
 	float back = smoothstep(-1.6, 1.7, car.z);
 	float reach = 0.30 + 0.45 * low + 0.25 * back + 0.35 * max(up, 0.0) + 0.55 * UV2.x;
-	float gone = smoothstep(washed - 0.06, washed + 0.10, car.y + 0.35 * (texture(grain, vec2(car.x + car.z, car.y * 0.12) * 1.3).r - 0.5));
-	float film = clamp(dust * reach * 1.15, 0.0, 1.0) * (1.0 - gone);
+	float gone = 0.0;
+	float runs = 0.0;                    // water on its way down over what is still dirty
+	if (jet.y > 0.0) {
+		gone = rinsed(car, 0.55 * (texture(grain, vec2(car.x + car.z, car.y) * 1.3).r - 0.5) + 0.25 * (fine - 0.5));
+		float been = max(step(0.5, jet.x < 1.2 ? 1.0 : 0.0), smoothstep(-0.1, 0.25, (jet.z - car.z) * jet.w));
+		float line = texture(grain, vec2((car.x + car.z) * 2.3, car.y * 0.22 + TIME * 0.22)).r * 0.6 + texture(grain, vec2((car.x + car.z) * 6.1, car.y * 0.5 + TIME * 0.5)).r * 0.4;
+		runs = (1.0 - gone) * been * (0.35 + 0.65 * smoothstep(0.42, 0.56, line)) * smoothstep(1.1, 0.1, jet.x - jet.y - car.y);
+	}
+	float film = clamp(dust * reach * 1.15, 0.0, 1.0) * (1.0 - gone) * (1.0 - 0.35 * runs);
 	// a thin film first, then patches that cover
 	float cover = film * 0.55 + smoothstep(0.35, 0.85, film * 1.25 + (coarse - 0.5) * 0.9 + (fine - 0.5) * 0.5) * 0.42;
 	// cloth and leather take it evenly, as a bloom
@@ -159,7 +176,7 @@ void fragment() {
 		float h = 0.45 * n0 + 0.35 * n1 + 0.20 * n2;
 		// it begins in patches low down and grows together
 		float m = crust * packs(car, up) * 1.45 + (h - 0.5) * 2.0 * (1.0 - 0.55 * crust) - 0.62;
-		m -= 0.62 * max(leather + knit, step(1.5, straight.w)) + 0.30 * woven + 3.0 * gone;
+		m -= 0.62 * max(leather + knit, step(1.5, straight.w)) + 0.30 * woven + 3.0 * gone + 0.10 * runs;
 		float on = smoothstep(0.0, mix(0.34, 0.09, smoothstep(0.25, 0.8, crust)), m) * (1.0 - 0.25 * (leather + knit));
 		if (on > 0.0) {
 			float e0 = 0.020;
@@ -182,7 +199,23 @@ void fragment() {
 			EMISSION *= 1.0 - 0.8 * on;
 		}
 	}
-	float drip = max(gone * step(washed, 8.0), soaked);
-	ROUGHNESS = mix(ROUGHNESS, ROUGHNESS * 0.35, drip * (1.0 - 0.6 * cloth));
-	ALBEDO *= 1.0 - 0.18 * drip;
+	float drip = max(max(gone, soaked), runs * 0.9);
+	if (drip > 0.01) {
+		// a skin of water: darker, shining, with rivulets that wander down
+		float s0 = texture(grain, vec2((car.x + car.z) * 3.1, car.y * 0.35 + TIME * 0.10 * drip)).r;
+		float s1 = texture(grain, vec2((car.x + car.z) * 3.1 + 0.03, car.y * 0.35 + TIME * 0.10 * drip)).r;
+		float skin = drip * (1.0 - 0.6 * cloth);
+		NORMAL = normalize(NORMAL + ex * (s0 - s1) * 1.6 * skin * (1.0 - smoothstep(6.0, 14.0, away)));
+		ROUGHNESS = mix(ROUGHNESS, mix(0.05, 0.22, smoothstep(0.40, 0.60, s0)) + 0.25 * (1.0 - gone) * step(0.001, jet.y), skin * 0.92);
+		SPECULAR = mix(SPECULAR, 0.6, skin);
+		ALBEDO *= 1.0 - mix(0.12, 0.42, cloth) * drip;
+		ALBEDO *= 1.0 - 0.13 * skin * smoothstep(0.42, 0.64, s0);
+		float bead = smoothstep(0.60, 0.68, texture(grain, q * 13.0).r) * skin * (1.0 - runs) * (1.0 - smoothstep(5.0, 11.0, away));
+		ALBEDO = mix(ALBEDO, ALBEDO * 1.5 + 0.05, bead * 0.6);
+		// soaked mud is much darker than the dry crust, and does not mirror the sky
+		float sludge = runs * (1.0 - gone);
+		ALBEDO = mix(ALBEDO, min(ALBEDO, crust_color) * (0.35 + 0.35 * fine), clamp(sludge * 1.3, 0.0, 0.9));
+		ROUGHNESS = mix(ROUGHNESS, 0.38, sludge);
+		SPECULAR = mix(SPECULAR, 0.35, sludge);
+	}
 }
