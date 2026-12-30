@@ -47,7 +47,7 @@ func _ready() -> void:
 	garage = Garage.new(sim, store)
 	garage.window_input.connect(_keys)
 	add_child(garage)
-	_light()
+	add_child(Look.new())
 	terrain = Terrain.new(field)
 	add_child(terrain)
 	view = BuggyView.new(sim)
@@ -57,6 +57,7 @@ func _ready() -> void:
 	sound = BuggySound.new()
 	add_child(sound)
 	camera = Camera3D.new()
+	camera.near = 0.1
 	camera.far = 7000.0
 	add_child(camera)
 	var layer := CanvasLayer.new()
@@ -83,36 +84,6 @@ func _ready() -> void:
 		_start_on_road()
 	if OS.get_environment("DH_MAP") != "":
 		map.mode = int(OS.get_environment("DH_MAP"))
-
-
-func _light() -> void:
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-30, 62, 0)     # low, so the dunes show their shape
-	sun.light_color = Color("ffe2b8")
-	sun.light_energy = 1.5
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 160.0
-	add_child(sun)
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color("3f78b8")
-	sky_mat.sky_horizon_color = Color("e2c9a4")
-	sky_mat.ground_horizon_color = Color("e2c9a4")
-	sky_mat.ground_bottom_color = Color("b08a5c")
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.7
-	env.fog_enabled = true
-	env.fog_light_color = Color("e2c9a4")
-	env.fog_density = 0.00042
-	env.fog_sky_affect = 0.0
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	var we := WorldEnvironment.new()
-	we.environment = env
-	add_child(we)
 
 
 ## The nearest road to the middle of the world.

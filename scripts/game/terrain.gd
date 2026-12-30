@@ -39,6 +39,8 @@ func _init(world: WorldField) -> void:
 	n.frequency = 0.02
 	tex.noise = n
 	_material.set_shader_parameter("grain", tex)
+	for t in ["t_sand:sand", "t_soil:soil", "c_soil:soil_color", "t_mud:mud", "t_rock:rock"]:
+		_material.set_shader_parameter(t.get_slice(":", 0), load("res://assets/textures/%s.png" % t.get_slice(":", 1)))
 	var side := QUADS + 3
 	for z in side - 1:
 		for x in side - 1:
@@ -243,9 +245,9 @@ func _build(k: Vector3i, out: Array) -> void:
 			verts[n] = Vector3(x, h[c] - skirt, z)
 			normals[n] = Vector3(h[c - 1] - h[c + 1], 2.0 * step, h[c - side] - h[c + side]).normalized()
 			field.surface_of(x0 + x, z0 + z, h[c], normals[n].y, shares[c], lines[c], s, false)
-			colors[n] = s.color
+			colors[n] = Color(s.color, s.snow)
 			uv[n] = Vector2(s.ripple, s.crack)
-			uv2[n] = Vector2(s.cover, 0)
+			uv2[n] = Vector2(s.cover, s.rock)
 			if drawn.is_empty():
 				continue
 			var r := lines[c]
@@ -352,9 +354,9 @@ static func _blades(count: int, spread: float, tall: float, wide: float) -> Arra
 static func _stone() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	st.set_smooth_group(-1)
-	var rings := 4
-	var around := 9
+	st.set_smooth_group(0)
+	var rings := 6
+	var around := 14
 	var at := func(r: int, a: int) -> Vector3:
 		var d := float(r) / rings
 		var wob := 1.0 + 0.09 * sin(a * 2.4 + r * 1.7) if r > 0 else 1.0
@@ -365,10 +367,9 @@ static func _stone() -> ArrayMesh:
 			for v in [at.call(r, a), at.call(r + 1, a), at.call(r + 1, a + 1), at.call(r, a), at.call(r + 1, a + 1), at.call(r, a + 1)]:
 				st.add_vertex(v)
 	st.generate_normals()
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.roughness = 0.95
+	var m := ShaderMaterial.new()
+	m.shader = load("res://scripts/game/stone.gdshader")
+	m.set_shader_parameter("t_rock", load("res://assets/textures/rock.png"))
 	st.set_material(m)
 	return st.commit()
 

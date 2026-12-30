@@ -2,47 +2,41 @@ shader_type spatial;
 // All kinds of ground. The mesh brings colour and patterns per vertex, the road
 // comes as a distance to its middle line, so its edges stay sharp at any grid.
 //   COLOR   ground colour          UV   x = sand ripples, y = mud cracks
-//   UV2.x   sand on the road
+//   UV2     x = sand on the road, y = bare rock      COLOR.a  snow
 //   CUSTOM0 distance to the middle of up to four roads, CUSTOM1 metres to the
 //           nearer end of each, CUSTOM2 their kinds (1 dirt, 2 asphalt, 3 asphalt
 //           that runs on through a junction of two). No roads: all zero.
-// Patterns repeat every 64 m, the size of the finest tile.
+// Patterns repeat every 64 m, the size of the finest tile, or a whole part of it.
+// The textures come from tools/bake_textures.gd: r, g = slope, b = height.
 
 uniform sampler2D grain : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D t_sand : repeat_enable, filter_linear_mipmap_anisotropic;       // 8 m of wind ripples
+uniform sampler2D t_soil : repeat_enable, filter_linear_mipmap_anisotropic;       // 4 m of pebbles
+uniform sampler2D c_soil : repeat_enable, filter_linear_mipmap_anisotropic;       // their colour
+uniform sampler2D t_mud : repeat_enable, filter_linear_mipmap_anisotropic;        // 8 m of dried mud
+uniform sampler2D t_rock : repeat_enable, filter_linear_mipmap;
 
-varying vec2 ground;
+varying vec3 place;
+varying float snow_v;
 varying vec3 up_n;
 varying vec4 lat;
 varying vec4 along;
 varying vec4 kinds;
 
 void vertex() {
-	ground = VERTEX.xz;
+	place = VERTEX;
+	snow_v = COLOR.a;
 	up_n = NORMAL;
 	lat = CUSTOM0;
 	along = CUSTOM1;
 	kinds = CUSTOM2;
 }
 
-vec2 hash2(vec2 p) {
-	p = mod(p, 128.0);      // 64 m in cells of half a metre
-	return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453);
-}
-
-// distance to the border between cells
-float cracks(vec2 p) {
-	vec2 cell = floor(p);
-	vec2 f = p - cell;
-	float a = 8.0;
-	float b = 8.0;
-	for (int j = -1; j <= 1; j++) {
-		for (int i = -1; i <= 1; i++) {
-			vec2 g = vec2(float(i), float(j));
-			float d = length(g + hash2(cell + g) - f);
-			if (d < a) { b = a; a = d; } else if (d < b) { b = d; }
-		}
-	}
-	return b - a;
+// rock seen from the three sides, only those that show
+void rocky(vec3 q, vec3 dx, vec3 dy, vec3 b, float w, inout vec3 g, inout float h) {
+	if (b.x > 0.05) { vec3 t = textureGrad(t_rock, q.zy, dx.zy, dy.zy).rgb; g += vec3(0.0, t.g - 0.5, t.r - 0.5) * b.x * w; h += t.b * b.x * w; }
+	if (b.y > 0.05) { vec3 t = textureGrad(t_rock, q.xz, dx.xz, dy.xz).rgb; g += vec3(t.r - 0.5, 0.0, t.g - 0.5) * b.y * w; h += t.b * b.y * w; }
+	if (b.z > 0.05) { vec3 t = textureGrad(t_rock, q.xy, dx.xy, dy.xy).rgb; g += vec3(t.r - 0.5, t.g - 0.5, 0.0) * b.z * w; h += t.b * b.z * w; }
 }
 
 // how much of the pixel the band |d| < half covers
@@ -50,7 +44,7 @@ float band(float d, float half_width, float soft) {
 	return 1.0 - smoothstep(half_width - soft, half_width + soft, abs(d));
 }
 
-void lay_road(inout vec3 col, inout float rough, float side, float end, float kind, float metre, float cover, float fine, float big, float dist) {
+void lay_road(inout vec3 col, inout float rough, inout float bare, float side, float end, float kind, float metre, float cover, float fine, float big, float dist) {
 	if (kind < 0.5 || abs(side) > 9.0 || end < -9.0) { return; }
 	// a road's distance changes by a metre a metre; where it jumps from one bend of
 	// the road to another between two corners of the mesh there is no road
@@ -64,6 +58,7 @@ void lay_road(inout vec3 col, inout float rough, float side, float end, float ki
 		float ruts = band(abs(d) - 0.95, 0.32, 0.2 + soft) * smoothstep(0.0, 6.0, end);
 		vec3 dirt = mix(vec3(0.42, 0.25, 0.13), vec3(0.30, 0.17, 0.085), ruts * 0.8) * (0.75 + 0.5 * fine);
 		col = mix(col, dirt, w * 0.92);
+		bare *= 1.0 - 0.6 * w;
 	} else {
 		float w = band(d, 4.2, soft) * shown;
 		vec3 tar = vec3(0.055, 0.055, 0.06) * (0.75 + 0.55 * fine) * (0.8 + 0.4 * big);
@@ -74,44 +69,111 @@ void lay_road(inout vec3 col, inout float rough, float side, float end, float ki
 		tar = mix(tar, vec3(0.75, 0.55, 0.12), dash * 0.9 * (1.0 - smoothstep(50.0, 160.0, dist)));
 		col = mix(col, tar, w);
 		rough = mix(rough, 0.8, w);
+		bare *= 1.0 - w;
 	}
 }
 
 void fragment() {
 	float dist = length(VERTEX);
+	vec2 ground = place.xz;
+	vec3 dx = dFdx(place);
+	vec3 dy = dFdy(place);
+	float pixel = max(length(dx.xz), length(dy.xz));
 	float big = texture(grain, ground / 64.0).r;
+	float mid = texture(grain, ground * 7.0 / 64.0).r;
 	float fine = texture(grain, ground / 8.0).r;
-	float tiny = texture(grain, ground / 2.0).r;
-	float near = 1.0 - smoothstep(30.0, 120.0, dist);
-	float close = 1.0 - smoothstep(10.0, 45.0, dist);
-	float sand = UV.x;
-	vec3 col = COLOR.rgb;
-	col *= 0.84 + 0.20 * big + 0.16 * mix(0.5, fine, near);
-	// stony ground has a coarser grain than sand
-	col *= 1.0 + (tiny - 0.5) * 0.55 * close * (1.0 - sand) * (1.0 - 0.7 * UV.y);
-
 	vec3 n = normalize(up_n);
-	// wind ripples, 20 cm apart
-	vec2 wave = vec2(290.0, 121.0) * 6.2831853 / 64.0;
-	float fine_grain = 1.0 - smoothstep(9.0, 30.0, dist);
-	float phase = dot(ground, wave) + 7.0 * big + 2.0 * fine;
-	n.xz -= normalize(wave) * cos(phase) * 0.20 * fine_grain * sand;
-	col *= 1.0 + 0.06 * sin(phase) * fine_grain * sand;
+	float steep = 1.0 - n.y;
+	float sand = clamp(UV.x, 0.0, 1.0);
+	float mud = clamp(UV.y, 0.0, 1.0);
+	float soil = clamp(1.0 - sand - mud, 0.0, 1.0);
 
+	// the colours of the map are paints; real ground is darker and greyer
+	vec3 paint = COLOR.rgb;
+	float snow = clamp(snow_v, 0.0, 1.0);
+	if (snow > 0.01) {        // take the snow out again, it gets a sharp edge below
+		paint = mix(max(paint - snow * vec3(0.90, 0.92, 0.955), vec3(0.02)) / max(1.0 - snow, 0.05), vec3(0.17, 0.15, 0.135), smoothstep(0.55, 0.9, snow));
+	}
+	paint = mix(vec3(dot(paint, vec3(0.3, 0.6, 0.1))), paint, 0.86) * 0.74;
+	paint *= 0.86 + 0.16 * big + 0.12 * mid;
+
+	vec3 col = vec3(0.0);
+	vec2 g = vec2(0.0);
+	float ao = 1.0;
+	float sharp = 1.0 - smoothstep(0.018, 0.06, pixel);
+	if (sand > 0.01) {
+		// no ripples on slip faces, and calm patches here and there
+		float amp = (1.0 - smoothstep(0.10, 0.17, steep)) * smoothstep(0.22, 0.52, mid * 0.5 + big * 0.5);
+		vec3 r = textureGrad(t_sand, ground / 8.0, dx.xz / 8.0, dy.xz / 8.0).rgb;
+		vec3 other = textureGrad(t_sand, ground / 8.0 + vec2(0.37, 0.71), dx.xz / 8.0, dy.xz / 8.0).rgb;
+		r = mix(r, other, smoothstep(0.42, 0.58, 0.6 * big + 0.4 * mid));
+		vec3 wide = textureGrad(t_sand, ground / 64.0, dx.xz / 64.0, dy.xz / 64.0).rgb;
+		vec3 c = paint;
+		if (dist < 25.0) { c *= 1.0 + 0.30 * (texture(grain, ground * 6.0).r - 0.5) * (1.0 - smoothstep(0.004, 0.02, pixel)); }
+		c *= 1.0 - (1.0 - r.b) * amp * sharp * 0.18;
+		col += c * sand;
+		g += ((r.rg - 0.5) * 2.0 + (wide.rg - 0.5) * 0.45) * amp * 0.75 * sand;
+		ao -= 0.35 * (1.0 - r.b) * amp * sharp * sand;
+	}
+	if (soil > 0.01) {
+		vec3 s = textureGrad(t_soil, ground / 4.0, dx.xz / 4.0, dy.xz / 4.0).rgb;
+		vec3 c = textureGrad(c_soil, ground / 4.0, dx.xz / 4.0, dy.xz / 4.0).rgb;
+		c *= c;
+		// bare earth of its own colour shows between what the map paints
+		vec3 tint = mix(paint, vec3(0.34, 0.235, 0.150), 0.22 + 0.35 * smoothstep(0.42, 0.62, 0.5 * mid + 0.5 * fine));
+		col += tint * mix(vec3(1.0), c / vec3(0.315, 0.215, 0.135), 0.75) * soil;
+		g += (s.rg - 0.5) * 1.3 * soil;
+	}
+	if (mud > 0.01) {
+		vec3 m = textureGrad(t_mud, ground / 8.0, dx.xz / 8.0, dy.xz / 8.0).rgb;
+		col += paint * (0.50 + 0.56 * m.b) * mud;
+		g += (m.rg - 0.5) * 1.6 * mud;
+		ao -= 0.35 * (1.0 - m.b) * sharp * mud;
+	}
+	vec3 bumpy = normalize(n - vec3(g.x, 0.0, g.y));
 	float rough = 0.95;
-	if (UV.y > 0.02 && dist < 90.0) {
-		float line = 1.0 - smoothstep(0.03, 0.09 + fwidth(ground.x) * 1.6, cracks(ground * 2.0));
-		col *= 1.0 - 0.45 * line * UV.y * (1.0 - smoothstep(25.0, 90.0, dist));
+
+	float stone = clamp(UV2.y, 0.0, 1.0);
+	if (stone > 0.02 || snow > 0.02) {
+		vec3 b = pow(abs(n), vec3(4.0));
+		b /= b.x + b.y + b.z;
+		vec3 slope = vec3(0.0);
+		float h = 0.0;
+		float far = smoothstep(120.0, 420.0, dist);
+		if (far < 0.99) { rocky(place / 8.0, dx / 8.0, dy / 8.0, b, 1.0 - far, slope, h); }
+		if (far > 0.01) { rocky(place / 32.0, dx / 32.0, dy / 32.0, b, far, slope, h); }
+		h /= 0.6;
+		slope /= 0.15;
+		// rock comes through where it stands highest
+		float w = smoothstep(0.30, 0.70, stone + 0.55 * (h - 1.05) + 0.25 * (mid - 0.5)) * smoothstep(0.02, 0.15, stone);
+		float layer = 0.5 + 0.5 * sin(place.y * 0.33 + 9.0 * big + 4.0 * mid);
+		vec3 rock = paint * mix(vec3(0.55), vec3(1.40), smoothstep(0.72, 1.35, h));
+		rock = mix(rock, rock * vec3(1.18, 0.95, 0.80), layer * 0.6);
+		vec3 rocks = normalize(n - (slope - n * dot(slope, n)) * mix(0.32, 1.0, far));
+		col = mix(col, rock, w);
+		bumpy = normalize(mix(bumpy, rocks, w));
+		ao = mix(ao, clamp(h * 0.75, 0.45, 1.0), w);
+		rough = mix(rough, 0.82, w);
+		// snow stays in the hollows
+		float white = smoothstep(0.35, 0.62, snow + 0.45 * (1.0 - h) + 0.35 * (mid - 0.5)) * smoothstep(0.02, 0.2, snow);
+		col = mix(col, vec3(0.78, 0.81, 0.86), white);
+		bumpy = normalize(mix(bumpy, n - vec3(g.x, 0.0, g.y) * 0.15, white * 0.8));
+		ao = mix(ao, 1.0, white * 0.8);
 	}
 	if (kinds.x + kinds.y + kinds.z + kinds.w > 0.0) {
-		float metre = length(vec2(length(dFdx(ground)), length(dFdy(ground))));
+		float metre = length(vec2(length(dx.xz), length(dy.xz)));
+		float bare = 1.0;
 		for (int i = 0; i < 4; i++) {
-			lay_road(col, rough, lat[i], along[i], kinds[i], metre, UV2.x, fine, big, dist);
+			lay_road(col, rough, bare, lat[i], along[i], kinds[i], metre, UV2.x, fine, big, dist);
 		}
+		bumpy = normalize(mix(n, bumpy, bare));
+		ao = mix(1.0, ao, bare);
 	}
 
-	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
-	ALBEDO = col;
+	NORMAL = normalize((VIEW_MATRIX * vec4(bumpy, 0.0)).xyz);
+	ALBEDO = clamp(col, 0.0, 1.0);
 	ROUGHNESS = rough;
-	SPECULAR = 0.15;
+	SPECULAR = 0.2;
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.25;
 }

@@ -71,6 +71,8 @@ static func _kind(n: String, grip: float, soft_: float, peak: float, roll: float
 	s.roll = roll
 	s.dust = dust
 	s.color = Color(c).srgb_to_linear()
+	s.rock = 1.0 if n in ["скала", "красный камень"] else 0.0
+	s.snow = 1.0 if n == "снег" else 0.0
 	return s
 
 
@@ -410,6 +412,8 @@ static func _mix(out: Surface, s: Surface, w: float) -> void:
 	out.color = out.color.lerp(s.color, w)
 	out.ripple *= 1.0 - w
 	out.crack *= 1.0 - w
+	out.rock = lerpf(out.rock, s.rock, w)
+	out.snow = lerpf(out.snow, s.snow, w)
 	if w > 0.5:
 		out.name = s.name
 
@@ -496,6 +500,8 @@ static func _become(out: Surface, s: Surface) -> void:
 	out.color = s.color
 	out.ripple = s.ripple
 	out.crack = s.crack
+	out.rock = s.rock
+	out.snow = s.snow
 	out.name = s.name
 
 

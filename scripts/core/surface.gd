@@ -10,5 +10,7 @@ var dust := 1.0       # how much the wheels throw up
 var color := Color(0.8, 0.6, 0.4)
 var ripple := 0.0     # wind ripples (sand)
 var crack := 0.0      # dried mud
+var rock := 0.0       # bare rock
+var snow := 0.0
 var cover := 0.0      # sand blown over a road
 var name := "песок"
