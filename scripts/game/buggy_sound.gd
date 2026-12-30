@@ -17,6 +17,9 @@ var _loaded := false
 var _stop_wait := 0.0
 
 
+var hose := 0.0               # 1 while the buggy is washed
+
+
 func _init() -> void:
 	var names := ["grass", "wind", "turbo", "road", "skid", "rain"]
 	for a in ANCHORS:
@@ -92,7 +95,7 @@ func update(sim: BuggySim, dt: float) -> void:
 	_loop("skid", 0.22 * scrub, 0.8 + v / 120.0)
 	_loop("grass", contact * (1.0 - 0.85 * paved) * (0.24 * smoothstep(0.3, 16.0, v) + 0.16 * smoothstep(1.0, 10.0, slip)), 0.6 + v / 60.0 + slip / 60.0)
 	_loop("wind", 0.24 * smoothstep(6.0, 45.0, v) + 0.22 * Look.storm, 0.7 + v / 70.0)
-	_loop("rain", 0.20 * Look.rain, 1.0)
+	_loop("rain", maxf(0.20 * Look.rain, 0.55 * hose), 1.0 + 0.5 * hose)
 	_loop("turbo", 0.09 * minf(sim.boost, 2.0) * (0.3 + 0.7 * rev), 0.5 + 0.4 * sim.boost + 0.4 * rev)
 	# lifting off with the turbo spun up opens the vent
 	_pressure = maxf(sim.boost, _pressure - dt * 2.5)

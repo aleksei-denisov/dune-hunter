@@ -35,6 +35,7 @@ var _drawn := []              # what the last picture was made of
 var _things := Control.new()
 var _close := SubViewport.new()
 var _glass := Sheet.new()     # the map under the magnifying glass
+var _under := Control.new()   # what stands on that map
 var _lens := Control.new()
 var _paper_look: ShaderMaterial
 var _sounds := Sounds.new()
@@ -212,6 +213,9 @@ func _init(relief: Relief, track: MapView.Trip, car: BuggySim) -> void:
 	_glass.size = Vector2(324, 324)
 	_glass.under_glass = true
 	_glass.ink = 2.6
+	_under.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_under.draw.connect(_draw_under)
+	_glass.add_child(_under)
 	_close.add_child(_glass)
 	add_child(_close)
 	_things.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -307,7 +311,7 @@ func update(dt: float) -> void:
 		(get_meta("top") as Control).queue_redraw()
 		_lens.position = _loupe_place() - _lens.size * 0.5
 		_lens.visible = _open >= 1.0
-	var now := [sheet.middle, sheet.metres, sheet.size, trip.goal, sheet.relief.painted, sheet.relief.roads.size(), trip.marks.size(), _loupe_at, size]
+	var now := [sheet.middle, sheet.metres, sheet.size, trip.goal, sheet.relief.painted, sheet.relief.roads.size(), trip.marks.size(), _loupe_at, _hand in ["buggy", "pin"], sheet.sim.heading(), size]
 	if now == _drawn and not sheet.relief.waiting:
 		return
 	if _drawn.is_empty() or now.back() != _drawn.back():
@@ -318,6 +322,7 @@ func update(dt: float) -> void:
 	_glass.metres = sheet.metres / CLOSER * 0.5
 	_glass.middle = sheet.at_world(_loupe_at - sheet.position)
 	_glass.queue_redraw()
+	_under.queue_redraw()
 	_close.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_lens.queue_redraw()
 
@@ -630,6 +635,21 @@ func _draw_things() -> void:
 		_thing(c, "buggy_top", from, sheet.sim.heading(), 0.25 if _over == "buggy" else 0.0)
 	if trip.has_goal() and _hand != "pin" and paper.has_point(_goal_place()):
 		_pin(c, _goal_place(), 0.2 if _over == "pin" else 0.0)
+
+
+## What stands on the paper stands under the glass too: thread, buggy and pin, only bigger.
+func _draw_under() -> void:
+	var from := _glass.at_screen(_glass.here())
+	var goal := _glass.at_screen(trip.goal) if trip.has_goal() else Vector2.INF
+	if trip.has_goal() and _hand != "pin":
+		_under.draw_line(from + Vector2(4, 6), goal + Vector2(4, 6), Color(0, 0, 0, 0.30), 5.0, true)
+		_under.draw_line(from, goal, Color("9c2114"), 6.0, true)
+	if _hand != "buggy":
+		_thing(_under, "buggy_top", from, sheet.sim.heading(), 0.0, Vector2(-1, -1), 3.4)
+	if trip.has_goal() and _hand != "pin":
+		_under.draw_set_transform(goal, 0.0, Vector2.ONE * 3.4)
+		_pin(_under, Vector2.ZERO)
+		_under.draw_set_transform(Vector2.ZERO)
 
 
 ## The shadow of the paper on the bench.

@@ -177,6 +177,36 @@ func _run() -> void:
 	main.garage.sky_wanted.emit(Look.AFTERNOON, 0, 0)
 	await tap(KEY_TAB)
 	check(not main.garage.visible and not main.weather._drops.visible and absf(Look.day.r - 1.0) < 0.1 and main.field.wet == 0.0, "and the afternoon is as it was")
+	# the hose, and a sky that goes on by itself
+	await tap(KEY_TAB)
+	main.view.dust = 0.9
+	main.view.crust = 0.9
+	main.view.driver.caked = 0.8
+	main.view.clods.throw_on(0.5, Color.BROWN)
+	main.garage.wash_wanted.emit()
+	await wait(60)
+	check(main.proving.hold and main.view.washing > 0.1 and main.garage.hose.busy, "under the hose the buggy stands still")
+	await wait(200)
+	check(main.view.crust == 0.0 and main.view.dust == 0.0 and main.view.driver.caked == 0.0 and main.view.clods.held == 0 and not main.proving.hold, "washed: paint, wheels and visor are clean")
+	main.garage.living_wanted.emit(true, 2)
+	await tap(KEY_TAB)
+	var sky: Look = main.picture
+	var hour := sky.hour
+	await wait(120)
+	check(absf(sky.hour - hour - 2.0 / 30.0) < 0.02, "the hours pass while driving")
+	sky._stays = 0.0
+	var before_ := 0.0
+	var leap := 0.0
+	var seen := {}
+	for i in 4 * 60 * 30:                  # half an hour of weather
+		sky.go_on(0.25)
+		leap = maxf(leap, absf(Look.rain + Look.storm + Look.fog - before_))
+		before_ = Look.rain + Look.storm + Look.fog
+		seen[sky.weather] = true
+	check(seen.size() >= 3 and leap < 0.05, "the weather changes by itself (%d kinds in half an hour) and slowly (%.3f at a time)" % [seen.size(), leap])
+	main.garage.living_wanted.emit(false, 0)
+	main._use_sky(Look.AFTERNOON, 0, 0)
+	check(sky.settled() and Look.rain == 0.0 and Look.wet == 0.0, "and stops when it is told to")
 	await tap(KEY_O)
 	check(Look.lamps_on(), "O switches the lamps on")
 	await tap(KEY_O)

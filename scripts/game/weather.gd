@@ -68,17 +68,17 @@ func live(dt: float, at: Vector3, vel: Vector3, lamps: Array) -> void:
 		m.set_shader_parameter("eye", at)
 		m.set_shader_parameter("went", _went)
 		m.set_shader_parameter("speed", fall - vel)
-		m.set_shader_parameter("share", 1.0 if rainy else 0.55)
+		m.set_shader_parameter("share", Look.rain if rainy else 0.55 * Look.storm)
 		m.set_shader_parameter("thick", 0.0042 if rainy else 0.0030)
 		m.set_shader_parameter("strength", 0.60 if rainy else 0.5)
 		m.set_shader_parameter("color", (Vector3(0.85, 0.92, 1.0) if rainy else Vector3(0.80, 0.52, 0.30)) * (day.get_luminance() * 1.3 + 0.004))
 		_lamps(m, lamps)
 	if _banks.visible:
 		var m := _banks.material_override as ShaderMaterial
-		var storm := Look.storm > 0.5
+		var storm := Look.storm > Look.fog
 		m.set_shader_parameter("eye", at)
 		m.set_shader_parameter("went", _went_banks)
-		m.set_shader_parameter("strength", 0.30 if storm else 0.20)
+		m.set_shader_parameter("strength", 0.30 * Look.storm if storm else 0.20 * Look.fog)
 		m.set_shader_parameter("color", (Vector3(0.66, 0.42, 0.23) if storm else Vector3(0.74, 0.78, 0.82)) * (day.get_luminance() * 1.15 + 0.003))
 		_lamps(m, lamps)
 

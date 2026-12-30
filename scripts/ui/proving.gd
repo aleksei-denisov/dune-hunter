@@ -24,7 +24,7 @@ var _again := 0.0
 var _at := Vector3.ZERO
 var _from := {"pos": Vector3.ZERO, "rot": Quaternion.IDENTITY}
 var _game: BuggySim
-var _dust := 0.0
+var hold := false             # it stands still, to be washed
 var _light := CameraAttributesPractical.new()
 
 
@@ -39,7 +39,6 @@ func _init(sand: ShaderMaterial) -> void:
 func open(view: BuggyView, before: BuggyParams) -> void:
 	_view = view
 	_game = view.sim
-	_dust = view.dust
 	view.on_show = true
 	if _hubs.is_empty():
 		_copy_shape()
@@ -54,7 +53,6 @@ func close(camera: Camera3D) -> void:
 	camera.attributes = null
 	hide()
 	_wire(_game)
-	_view.dust = _dust
 	_view.on_show = false
 	now = null
 	was = null
@@ -113,6 +111,8 @@ func changed() -> void:
 
 ## Every physics tick.
 func step(dt: float) -> void:
+	if hold:
+		return
 	if _again > 0.0:
 		_again -= dt
 		if _again <= 0.0:
@@ -148,7 +148,6 @@ func frame(dt: float, camera: Camera3D, shift: Vector2) -> void:
 	var f := clampf(_beat + Engine.get_physics_interpolation_fraction() * pace, 0.0, 1.0) if pace < 1.0 else Engine.get_physics_interpolation_fraction()
 	_view.draw(f)
 	_view.live(dt * pace)
-	_view.dust = _dust
 	if was:
 		_pose(f)
 	var at := _view.position

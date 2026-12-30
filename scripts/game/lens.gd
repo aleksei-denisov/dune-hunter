@@ -108,6 +108,21 @@ func update(dt: float, film: float, lumps: float, front: float, quick: float, co
 		_draw(SubViewport.CLEAR_MODE_NEVER)
 
 
+## Washed: nothing is left on the glass.
+func clean() -> void:
+	_new.clear()
+	_rest = 0.0
+	_rest_lumps = 0.0
+	_rest_cake = 0.0
+	_film = 0.0
+	_lumps = 0.0
+	_cake = 0.0
+	for i in 2:
+		_wipers[i].hide()
+		_views[i].render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
+		_views[i].render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
 ## The other picture takes over what is on this one, wiped between `from` and `to`.
 func _turn_over(from: float, to: float, keep: float) -> void:
 	_now = 1 - _now

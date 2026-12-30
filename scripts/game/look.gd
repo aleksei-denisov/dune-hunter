@@ -27,13 +27,16 @@ const AFTERNOON := 16.0 + 1.0 / 6.0                # h
 const NOON := Vector3(0.3124, 0.8829, -0.3505)     # where the sun stands at twelve
 const WEST := Vector3(0.7466, 0.0, 0.6652)         # and at six in the evening
 const WEATHER := ["Ясно", "Облака", "Дождь", "Туман", "Буря"]
+const PACE := [0.0, 24.0 / 2880.0, 24.0 / 720.0]   # hours that pass in a second
+const PACES := ["Стоит", "Сутки за 48 мин", "Сутки за 12 мин"]
+const OFTEN := [0.36, 0.28, 0.16, 0.10, 0.10]      # how often each weather comes by itself
 const LAMPS := ["Сами", "Горят", "Выключены"]
 # clouds, grey veil over the sky, its colour, share of the sun that comes through, haze, haze close by, rain, storm, wet ground
 const SKIES := [
 	{"cover": 0.0, "veil": 0.0, "tone": Color(0.55, 0.60, 0.68), "sun": 1.0, "haze": 0.00012, "near": 0.0006, "rain": 0.0, "storm": 0.0, "wet": 0.0},
 	{"cover": 0.75, "veil": 0.25, "tone": Color(0.50, 0.55, 0.62), "sun": 0.62, "haze": 0.00016, "near": 0.0006, "rain": 0.0, "storm": 0.0, "wet": 0.0},
 	{"cover": 1.0, "veil": 0.93, "tone": Color(0.50, 0.56, 0.63), "sun": 0.10, "haze": 0.0011, "near": 0.0016, "rain": 1.0, "storm": 0.0, "wet": 1.0},
-	{"cover": 0.4, "veil": 0.97, "tone": Color(0.86, 0.90, 0.94), "sun": 0.10, "haze": 0.0130, "near": 0.0060, "rain": 0.0, "storm": 0.0, "wet": 0.35},
+	{"cover": 0.4, "veil": 0.97, "tone": Color(0.86, 0.90, 0.94), "sun": 0.10, "haze": 0.0130, "near": 0.0060, "rain": 0.0, "storm": 0.0, "wet": 0.35, "fog": 1.0},
 	{"cover": 0.3, "veil": 0.97, "tone": Color(0.82, 0.54, 0.30), "sun": 0.16, "haze": 0.0105, "near": 0.0060, "rain": 0.0, "storm": 1.0, "wet": 0.0},
 ]
 # height of the sun in degrees, its colour, its strength
@@ -42,6 +45,15 @@ const SUNLIGHT := [[-3.0, Color(1.0, 0.30, 0.10), 0.0], [0.5, Color(1.0, 0.42, 0
 
 var hour := AFTERNOON
 var weather := 0
+var roams := false            # the weather changes by itself
+var pace_of_day := 0          # number in PACE
+var _was: Dictionary = SKIES[0]
+var _turned := 1.0            # 0 .. 1, from the last weather to this one
+var _long := 40.0             # s that takes
+var _stays := 120.0           # s until the next one
+var _since := 0.0
+var _damp := 0.0              # the ground gets wet and dries more slowly than the sky changes
+var _dice := RandomNumberGenerator.new()
 static var lamps := 0              # 0 they light up by themselves, 1 on, 2 off
 # for everything that works out its own light
 static var to_sun := TO_SUN        # towards the sun, at night towards the moon
@@ -76,7 +88,7 @@ func _ready() -> void:
 	_sky_mat = sky_mat
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
-	sky.process_mode = Sky.PROCESS_MODE_QUALITY       # it changes only in the menu, so this is done once
+	sky.process_mode = Sky.PROCESS_MODE_QUALITY
 	var env := Environment.new()
 	_env = env
 	_sun = sun
@@ -117,6 +129,7 @@ func _ready() -> void:
 	view.size_changed.connect(_fit)
 	RenderingServer.viewport_set_measure_render_time(view.get_viewport_rid(), true)
 	use(mode)
+	_dice.randomize()
 	set_sky(hour, weather)
 
 
@@ -145,6 +158,65 @@ func set_sky(at: float, kind: int) -> void:
 	hour = fposmod(at, 24.0)
 	weather = clampi(kind, 0, SKIES.size() - 1)
 	_mood = SKIES[weather]
+	_turned = 1.0
+	_damp = _mood.wet
+	_stays = _dice.randf_range(90.0, 260.0)
+	_show_sky()
+
+
+## While driving, dt in s: the day goes on and the weather turns, both only if that is wanted.
+func go_on(dt: float) -> void:
+	var busy := pace_of_day > 0
+	hour = fposmod(hour + PACE[pace_of_day] * dt, 24.0)
+	if roams:
+		_stays -= dt
+		if _stays <= 0.0:
+			_turn_to(_another())
+	if _turned < 1.0:
+		_turned = minf(_turned + dt / _long, 1.0)
+		_mood = _between(_was, SKIES[weather], smoothstep(0.0, 1.0, _turned))
+		busy = true
+	if _damp != _mood.wet:
+		_damp = move_toward(_damp, _mood.wet, dt / (45.0 if _damp < _mood.wet else 150.0))
+		busy = true
+	_since += dt
+	if busy and _since > 0.2:
+		_since = 0.0
+		_show_sky()
+
+
+func settled() -> bool:
+	return _turned >= 1.0 and _damp == _mood.wet
+
+
+func _turn_to(kind: int) -> void:
+	_was = _mood
+	weather = kind
+	_turned = 0.0
+	_long = _dice.randf_range(30.0, 50.0)
+	_stays = _long + _dice.randf_range(90.0, 260.0)
+
+
+## Any but this one, the fair ones more often.
+func _another() -> int:
+	var luck: float = _dice.randf() * (1.0 - OFTEN[weather])
+	for i in OFTEN.size():
+		if i == weather:
+			continue
+		luck -= OFTEN[i]
+		if luck <= 0.0:
+			return i
+	return 0 if weather != 0 else 1
+
+
+static func _between(a: Dictionary, b: Dictionary, t: float) -> Dictionary:
+	var out := {}
+	for k in SKIES[3]:                    # the one that has them all
+		out[k] = lerp(a.get(k, 0.0), b.get(k, 0.0), t)
+	return out
+
+
+func _show_sky() -> void:
 	var turn := (hour - 12.0) / 24.0 * TAU
 	var sun := (NOON * cos(turn) + WEST * sin(turn)).normalized()
 	var moon := (NOON * cos(turn + PI + 0.45) + WEST * sin(turn + PI + 0.45)).normalized()
@@ -157,8 +229,8 @@ func set_sky(at: float, kind: int) -> void:
 	to_sun = moon if by_moon else sun
 	rain = _mood.rain
 	storm = _mood.storm
-	wet = _mood.wet
-	fog = 1.0 if weather == 3 else 0.0
+	wet = _damp
+	fog = _mood.get("fog", 0.0)
 	glare = clampf(strength / 4.2, 0.0, 1.0)
 	# what is lit by hand: the share of the sky and the share of the sun
 	var open := Color(1, 1, 1).lerp(_mood.tone, _mood.veil) * level * 0.42
@@ -170,6 +242,10 @@ func set_sky(at: float, kind: int) -> void:
 	RenderingServer.global_shader_parameter_set("wetness", wet)
 	if _env == null:
 		return
+	# a sky on the move is worked out over several frames, one that stands at once and finer
+	var way := Sky.PROCESS_MODE_INCREMENTAL if pace_of_day > 0 or not settled() else Sky.PROCESS_MODE_QUALITY
+	if _env.sky.process_mode != way:
+		_env.sky.process_mode = way
 	_sun.basis = Basis.looking_at(-to_sun, Vector3.UP if absf(to_sun.y) < 0.99 else Vector3.RIGHT)
 	_sun.light_color = Color(0.66, 0.79, 1.0) if by_moon else beam[0]
 	_sun.light_energy = moonlight * sqrt(_mood.sun) if by_moon else strength
@@ -192,8 +268,8 @@ func set_sky(at: float, kind: int) -> void:
 	far.a = 1.0
 	_env.fog_light_color = far
 	_env.fog_sun_scatter = 0.12 * minf(_sun.light_energy / 4.2, 1.0)
-	_env.volumetric_fog_albedo = Color(0.95, 0.85, 0.72) if storm < 0.5 else Color(0.85, 0.58, 0.34)
-	_env.volumetric_fog_ambient_inject = 0.0 if weather < 2 else 0.6
+	_env.volumetric_fog_albedo = Color(0.95, 0.85, 0.72).lerp(Color(0.85, 0.58, 0.34), storm)
+	_env.volumetric_fog_ambient_inject = 0.6 * clampf(rain + storm + fog, 0.0, 1.0)
 	_haze()
 
 

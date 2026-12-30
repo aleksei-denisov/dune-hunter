@@ -228,7 +228,7 @@ func _build(s: float) -> void:
 	k = Parts.new()
 	_pieces.append([k, thumb])
 	k.use(Driver.LEATHER, 0.62)
-	_tube(k, thumb, [0.0180, 0.0190, 0.0165, 0.0138, 0.0128, 0.0110], [1.55, 1.75, 2.85, 3.05, 3.25])
+	_tube(k, thumb, [0.0165, 0.0165, 0.0143, 0.0126, 0.0118, 0.0102], [1.55, 1.75, 2.85, 3.05, 3.25])
 	# a second layer where it rubs on the rim, sewn on
 	var over := Vector3(0.10, 0.88, 0.46 * t).normalized()
 	var patch := []
@@ -238,7 +238,7 @@ func _build(s: float) -> void:
 		var j := int(u)
 		var c: Vector3 = thumb[j].lerp(thumb[j + 1], u - j)
 		var way: Vector3 = (thumb[j + 1] - thumb[j]).normalized()
-		var rr := lerpf([0.0180, 0.0190, 0.0165, 0.0138, 0.0128, 0.0110][j], [0.0190, 0.0165, 0.0138, 0.0128, 0.0110, 0.0110][j], u - j)
+		var rr := lerpf([0.0165, 0.0165, 0.0143, 0.0126, 0.0118, 0.0102][j], [0.0165, 0.0143, 0.0126, 0.0118, 0.0102, 0.0102][j], u - j)
 		var top := (over - way * over.dot(way)).normalized()
 		var across := way.cross(top)
 		var row := []

@@ -117,6 +117,7 @@ var _ask := 0.0               # s until the figures are worked out again
 var _drag := false
 var _busy := false
 var _dirty := 0.0
+var hose: Hose
 var _hour := -1.0             # the time chosen on the sky dial, not shown yet
 var _hour_wait := 0.0
 
@@ -354,6 +355,16 @@ func _right() -> void:
 	_chart.offset_right = -16
 	_chart.offset_top = 12
 	_chart.offset_bottom = -10
+	hose = Hose.new()
+	hose.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	hose.offset_left = -152
+	hose.offset_right = -24
+	hose.offset_top = HEAD + 14
+	hose.offset_bottom = HEAD + 176
+	hose.taken.connect(func():
+		_clicks.hit(1)
+		wash_wanted.emit())
+	add_child(hose)
 	var acts := HBoxContainer.new()
 	acts.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	acts.offset_left = PANEL + 6
@@ -373,6 +384,8 @@ func _right() -> void:
 signal done
 signal look_wanted(kind: int)
 signal sky_wanted(hour: float, weather: int, lamps: int)
+signal living_wanted(roams: bool, pace: int)
+signal wash_wanted
 
 
 func _run_test(kind: String) -> void:
@@ -614,9 +627,17 @@ func _outside(page: Control) -> void:
 	_refresh.append(func():
 		if picture and _hour < 0.0:
 			dial.show_it(picture.hour, picture.weather))
+	_switch(page, "Время идёт", Look.PACES, func(): return picture.pace_of_day if picture else 0, func(i):
+			living_wanted.emit(picture.roams, i)
+			refresh(),
+			"Солнце само встаёт и садится, пока ты едешь. В настройке и на карте время стоит.")
 	_heading(page, "Погода")
 	_switch(page, "Небо и ветер", Look.WEATHER, func(): return picture.weather if picture else 0, func(i): tell.call(picture.hour, i, Look.lamps),
-			"Дождь мочит землю: пыли меньше, грязь липнет сильнее. В тумане и в бурю видно недалеко. На сцепление погода пока не влияет.")
+			"Дождь мочит землю: пыли меньше, грязь липнет сильнее. В тумане и в бурю видно недалеко. Мокрая глина скользит, мокрый песок держит лучше.")
+	_switch(page, "Погода меняется", ["Нет", "Сама, как повезёт"], func(): return int(picture.roams) if picture else 0, func(i):
+			living_wanted.emit(i == 1, picture.pace_of_day)
+			refresh(),
+			"На ходу раз в несколько минут приходит другая погода. Меняется она постепенно, а земля сохнет ещё пару минут после дождя.")
 	_switch(page, "Фары", Look.LAMPS, func(): return Look.lamps, func(i): tell.call(picture.hour, picture.weather, i),
 			"Сами: загораются в темноте, в дождь, туман и бурю. На ходу их переключает клавиша O.")
 
@@ -710,6 +731,7 @@ func keys_pressed(event: InputEvent) -> bool:
 			KEY_DOWN, KEY_S: move(1)
 			KEY_LEFT, KEY_A: push(-1.0)
 			KEY_RIGHT, KEY_D: push(1.0)
+			KEY_F when not event.echo: wash_wanted.emit()
 			KEY_Q when not event.echo: turn_page(-1)
 			KEY_E when not event.echo: turn_page(1)
 			_: return false
@@ -720,6 +742,7 @@ func keys_pressed(event: InputEvent) -> bool:
 			JOY_BUTTON_DPAD_DOWN: move(1)
 			JOY_BUTTON_DPAD_LEFT: push(-1.0)
 			JOY_BUTTON_DPAD_RIGHT: push(1.0)
+			JOY_BUTTON_X: wash_wanted.emit()
 			JOY_BUTTON_LEFT_SHOULDER: turn_page(-1)
 			JOY_BUTTON_RIGHT_SHOULDER: turn_page(1)
 			_: return false

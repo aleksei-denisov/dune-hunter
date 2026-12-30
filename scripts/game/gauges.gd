@@ -103,13 +103,13 @@ func mount(pic: Texture2D) -> void:
 	node.transform = Transform3D((Basis(Vector3.UP, -0.50) * Basis(Vector3.RIGHT, -0.12)).scaled(Vector3.ONE * 1.12), Vector3(0.175, 0.738, -0.548))
 	add_child(node)
 	var k := Parts.new()
-	k.use(Color("17181a"), 0.6, 0.0)
+	k.use(Color("17181a", 0.96), 0.6, 0.0)
 	k.box(Vector3(0.164, 0.122, 0.018), Vector3.ZERO, 0.007)
-	k.use(Color("232427"), 0.8, 0.0)
+	k.use(Color("232427", 0.96), 0.8, 0.0)
 	for x: float in [-1.0, 1.0]:                # rubber corners
 		for y: float in [-1.0, 1.0]:
 			k.box(Vector3(0.026, 0.024, 0.023), Vector3(x * 0.072, y * 0.052, 0), 0.006)
-	k.use(Color("2c2d30"), 0.5, 0.6)
+	k.use(Color("2c2d30", 0.96), 0.5, 0.6)
 	k.rod(Vector3(0, -0.02, -0.008), Vector3(0, -0.02, -0.030), 0.013, 16)
 	k.rod(Vector3(0, -0.02, -0.026), Vector3(0.004, -0.062, -0.014), 0.008, 12)
 	k.box(Vector3(0.030, 0.034, 0.034), Vector3(0.004, -0.071, -0.012), 0.006, Basis(Vector3.UP, 0.50))

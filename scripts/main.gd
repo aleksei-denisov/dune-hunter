@@ -75,6 +75,8 @@ func _ready() -> void:
 	garage.done.connect(_toggle_garage)
 	garage.look_wanted.connect(_use_picture)
 	garage.sky_wanted.connect(_use_sky)
+	garage.living_wanted.connect(_let_live)
+	garage.wash_wanted.connect(_wash)
 	picture = Look.new()
 	if not _auto:
 		_kept.load(picture_file)
@@ -85,6 +87,8 @@ func _ready() -> void:
 	picture.hour = float(OS.get_environment("DH_HOUR")) if OS.get_environment("DH_HOUR") != "" else float(_kept.get_value("sky", "hour", Look.AFTERNOON))
 	picture.weather = int(OS.get_environment("DH_WEATHER")) if _auto else int(_kept.get_value("sky", "weather", 0))
 	Look.lamps = int(_kept.get_value("sky", "lamps", 0))
+	picture.roams = bool(_kept.get_value("sky", "roams", false))
+	picture.pace_of_day = clampi(int(_kept.get_value("sky", "pace", 0)), 0, Look.PACE.size() - 1)
 	add_child(picture)
 	garage.picture = picture
 	add_child(weather)
@@ -119,6 +123,7 @@ func _ready() -> void:
 	lens.shader = _dry_glass
 	glass = Lens.new(view.grain)
 	add_child(glass)
+	view.washed.connect(glass.clean)
 	goggles.material = lens
 	goggles.hide()
 	layer.add_child(goggles)
@@ -298,6 +303,12 @@ func _process(dt: float) -> void:
 	_mouse()
 	_keep_window()
 	if garage.visible:
+		var wet := view.washing >= 0.0
+		if proving.hold and not wet:
+			proving.hold = false
+			proving.restart()
+		garage.hose.busy = wet
+		sound.hose = move_toward(sound.hose, float(wet), dt * 4.0)
 		proving.frame(dt, camera, Vector2(Garage.PANEL / garage.size.x, (Garage.LOW - Garage.HEAD) / garage.size.y))
 		sound.update(proving.now.sim, dt)
 		_air(dt, proving.now.sim.vel)
@@ -305,6 +316,9 @@ func _process(dt: float) -> void:
 		picture.pace(dt)
 		await _picture(dt)
 		return
+	sound.hose = 0.0
+	if not paper.visible:
+		picture.go_on(dt)
 	view.draw(Engine.get_physics_interpolation_fraction())
 	view.live(dt)
 	terrain.update(sim.world_x(), sim.world_z())
@@ -340,10 +354,29 @@ func _air(dt: float, vel: Vector3) -> void:
 	weather.live(dt, camera.position, went if went.length() < 90.0 else vel, view.beam())
 
 
+## The hose in the setup: the buggy stands still under it.
+func _wash() -> void:
+	if view.washing >= 0.0:
+		return
+	proving.restart()
+	proving.hold = true
+	view.wash()
+
+
+## Whether the weather and the hours go on by themselves.
+func _let_live(roams: bool, pace: int) -> void:
+	picture.roams = roams
+	picture.pace_of_day = pace
+	if not _auto:
+		_kept.set_value("sky", "roams", roams)
+		_kept.set_value("sky", "pace", pace)
+		_kept.save(picture_file)
+
+
 ## The time of day, the weather, the lamps: see Look.
 func _use_sky(hour: float, kind: int, lamps: int) -> void:
 	Look.lamps = lamps
-	if hour != picture.hour or kind != picture.weather:
+	if hour != picture.hour or kind != picture.weather or not picture.settled():
 		picture.set_sky(hour, kind)
 	if not _auto:
 		_kept.set_value("sky", "hour", hour)
@@ -674,4 +707,9 @@ func _toggle_gearbox() -> void:
 
 
 func _exit_tree() -> void:
+	# the next ride goes on at the hour and in the weather in which this one ended
+	if not _auto and (picture.roams or picture.pace_of_day > 0):
+		_kept.set_value("sky", "hour", picture.hour)
+		_kept.set_value("sky", "weather", picture.weather)
+		_kept.save(picture_file)
 	relief.finish()

@@ -52,6 +52,8 @@ const REBOUND_DEEP := 1.5     # times harder with the suspension pressed in
 const GROUND_KEEPS := 0.8     # of a blow that presses tyre and ground together hard
 const AIR_CALM := 0.7         # 1/s a tumble dies down in flight: air on cage and wheels, a bit more than for real
 const STOP_BACK := 0.25       # what the bump stops and a flattened tyre give back of what they took
+const TYRE_FLAT := 0.15         # m a tyre can be pressed in, then the rim stands on the ground
+const FRAME_DEEP := 0.06       # m the frame digs into sand, then the ground does not give any more
 const SINK_SOFT := 0.05       # m a wheel sinks in the softest sand by its load
 
 var p: BuggyParams
@@ -513,6 +515,8 @@ func _probe_ground(dt: float) -> void:
 			pos -= n * gap
 		var too_fast := -vel.dot(n) - maxf(gap, 0.0) / dt
 		if too_fast > 0.0:
+			# the blow takes the turning with it, or that would throw the buggy up again
+			ang *= 1.0 - clampf(too_fast / maxf(-vel.dot(n), 0.1), 0.0, 1.0)
 			vel += n * too_fast
 			for i in 4:
 				hub_vel[i] += too_fast * n.dot(basis.y)
@@ -526,7 +530,7 @@ func _probe_ground(dt: float) -> void:
 				continue
 			var high := ground.height(cx + c.x, cz + c.z)
 			# every point has its own slope: a wall in front pushes back, not up
-			if pos.y + c.y < high + 0.35:
+			if pos.y + c.y < high + 0.5:
 				_frame_plane[j] = high
 				_frame_n[j] = ground.normal(cx + c.x, cz + c.z, 0.15)
 
@@ -759,6 +763,7 @@ func _substep(h: float) -> void:
 	for i in 4:
 		var v_m := (vel + (basis * ang).cross(basis * _hub_local(i))).dot(basis.y)
 		ext[i] += (v_m - hub_vel[i]) * h
+	_stand(dist)
 
 	# --- traction control ---
 	if tc:
@@ -775,6 +780,84 @@ func _substep(h: float) -> void:
 			tc_factor = minf(tc_factor + h * 1.6, 1.0)
 	else:
 		tc_factor = 1.0
+
+
+## Springs alone let a hard landing through the ground. What is pressed in as far as it goes stands
+## on it: it is put back to the surface and loses its speed into it, without bouncing.
+## near = how far the hubs were from the ground in this substep.
+func _stand(near: PackedFloat64Array) -> void:
+	var up := basis.y
+	var lift := 0.0
+	var points := PackedVector3Array()       # where the body stands, and the ground's normal there
+	var out := PackedVector3Array()
+	for i in 4:
+		if near[i] > radius[i] - TYRE_FLAT + 0.05:
+			continue
+		var n := _plane_n[i]
+		var steep := n.dot(up)
+		if steep < 0.35:
+			continue
+		var r := basis * _hub_local(i)
+		var axle := basis.x.rotated(up, -steer) if i < 2 else basis.x
+		var lean := n.dot(axle)
+		var deep := radius[i] * sqrt(maxf(1.0 - lean * lean, 0.0)) - TYRE_FLAT - (pos + r - _plane_p[i]).dot(n) - sink[i]
+		if deep <= 0.0:
+			continue
+		# the wheel goes up into the body as long as there is room
+		var by := minf(deep / steep, maxf(ext[i], 0.0))
+		ext[i] -= by
+		var v := vel + (basis * ang).cross(r)
+		var own := v + up * (hub_vel[i] - v.dot(up))
+		if own.dot(n) < 0.0:
+			hub_vel[i] -= own.dot(n) / steep
+		if ext[i] <= 0.002:                  # metal on metal: now the body stands on it too
+			lift = maxf(lift, deep - by * steep)
+			points.append(r)
+			out.append(n)
+	if _frame_near:
+		for j in _frame_points.size():
+			var r := basis * _frame_points[j]
+			var n := _frame_n[j]
+			var deep := (_frame_plane[j] - pos.y - r.y) * n.y - FRAME_DEEP
+			if deep <= 0.0 or _frame_plane[j] == -INF:
+				continue
+			lift = maxf(lift, deep)
+			points.append(r)
+			out.append(n)
+	if points.is_empty():
+		return
+	pos.y += lift * 0.5
+	_stop_at(points, out)
+
+
+## No point goes on into the ground. All of them are worked out together: one after the other, the
+## turn that the first blow gives would throw the buggy up at the next.
+func _stop_at(points: PackedVector3Array, out: PackedVector3Array) -> void:
+	var n := points.size()
+	var arms := PackedVector3Array()
+	var eased := PackedVector3Array()
+	var gives := PackedFloat64Array()
+	var pushed := PackedFloat64Array()
+	pushed.resize(n)
+	for i in n:
+		var arm := points[i].cross(out[i]) * basis
+		arms.append(arm)
+		eased.append(arm / _body_inertia)
+		gives.append(1.0 / p.mass + arm.dot(arm / _body_inertia))
+	for turn in 12:
+		var most := 0.0
+		for i in n:
+			var into := vel.dot(out[i]) + ang.dot(arms[i])
+			var now := maxf(pushed[i] - into / gives[i], 0.0)
+			var by := now - pushed[i]
+			if by == 0.0:
+				continue
+			pushed[i] = now
+			vel += out[i] * (by / p.mass)
+			ang += eased[i] * by
+			most = maxf(most, absf(by))
+		if most < 0.02 * p.mass:
+			break
 
 
 ## The torque a differential can move from its faster to its slower side.

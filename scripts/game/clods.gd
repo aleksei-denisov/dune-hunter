@@ -170,6 +170,17 @@ func throw_on(share: float, color: Color) -> void:
 		_show(i)
 
 
+## Washed: none is left.
+func clear() -> void:
+	for i in MANY:
+		if _grown[i] > 0.0:
+			_grown[i] = 0.0
+			_show(i)
+	held = 0
+	_more = 0.0
+	_less = 0.0
+
+
 ## Lumps that come off now. at = the frame they sit in.
 func shake_off(share: float, at: Transform3D) -> void:
 	_less += share * held

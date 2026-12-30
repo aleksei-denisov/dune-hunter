@@ -1,13 +1,16 @@
 shader_type spatial;
 render_mode cull_disabled;
 // Everything on the buggy. COLOR = colour, UV = roughness and metal, UV2.x = how well
-// dust sticks here (-1 .. 1), UV2.y = lamp. COLOR.a = 0.9 leather, 0.8 cloth, 0.7 knit. The dust lies on top of all of it.
+// dust sticks here (-1 .. 1), UV2.y = lamp. COLOR.a = 0.9 leather, 0.8 cloth, 0.7 knit, 0.96 the
+// case of an instrument: mud lies thin on it. The dust lies on top of all of it.
 
 uniform sampler2D grain : repeat_enable, filter_linear_mipmap;
 uniform sampler2D hide : repeat_enable, filter_linear_mipmap;     // pores of leather
 uniform mat4 to_car;                 // world to the buggy's own frame, y = 0 at its belly
 uniform float dust = 0.0;            // 0 washed .. 1 a long day in the dunes
 uniform vec3 dust_color = vec3(0.5, 0.35, 0.2);
+uniform float washed = 9.0;          // m above the belly, clean from here up: the water comes from above
+uniform float soaked = 0.0;          // 1 = dripping after the wash
 uniform vec3 to_sun = vec3(0.0, 1.0, 0.0);
 uniform vec3 lit = vec3(0.0);        // light of the lamps of this part
 
@@ -30,7 +33,7 @@ float cabin(vec3 at) {
 }
 
 float packs(vec3 at, float up) {
-	return 0.95 + 0.45 * (1.0 - smoothstep(0.0, 1.1, at.y)) + 0.15 * smoothstep(-1.6, 1.7, at.z) + 0.22 * max(up, 0.0) - 0.42 * cabin(at);
+	return 0.95 + 0.45 * (1.0 - smoothstep(0.0, 1.1, at.y)) + 0.15 * smoothstep(-1.6, 1.7, at.z) + 0.22 * max(up, 0.0) - 0.55 * cabin(at);
 }
 
 void vertex() {
@@ -45,7 +48,9 @@ void vertex() {
 		float lump = 0.5 + 0.5 * sin(p.x * 31.0 + 1.7 * sin(p.z * 19.0)) * sin(p.y * 37.0 + 1.3 * sin(p.x * 23.0)) * sin(p.z * 28.0 + 1.9 * sin(p.y * 17.0));
 		float thick = smoothstep(0.25, 1.0, crust * packs(car, up_n.y)) * (0.004 + 0.021 * lump);
 		thick *= (1.0 - smoothstep(1.45, 1.6, car.y));       // the whip stays thin
-		thick *= COLOR.a < 0.95 ? 0.12 : 1.0 - 0.75 * cabin(car);
+		// gloves and sleeves would swell, a case would grow through its own screen
+		thick *= COLOR.a < 0.98 || CUSTOM0.w > 1.5 ? 0.0 : 1.0 - 0.75 * cabin(car);
+		thick *= 1.0 - smoothstep(washed - 0.1, washed + 0.1, car.y);
 		VERTEX += NORMAL * thick;
 	}
 	ex = MODELVIEW_NORMAL_MATRIX[0];
@@ -129,11 +134,14 @@ void fragment() {
 	float low = 1.0 - smoothstep(-0.05, 0.75, car.y);
 	float back = smoothstep(-1.6, 1.7, car.z);
 	float reach = 0.30 + 0.45 * low + 0.25 * back + 0.35 * max(up, 0.0) + 0.55 * UV2.x;
-	float film = clamp(dust * reach * 1.15, 0.0, 1.0);
+	float gone = smoothstep(washed - 0.06, washed + 0.10, car.y + 0.35 * (texture(grain, vec2(car.x + car.z, car.y * 0.12) * 1.3).r - 0.5));
+	float film = clamp(dust * reach * 1.15, 0.0, 1.0) * (1.0 - gone);
 	// a thin film first, then patches that cover
 	float cover = film * 0.55 + smoothstep(0.35, 0.85, film * 1.25 + (coarse - 0.5) * 0.9 + (fine - 0.5) * 0.5) * 0.42;
 	// cloth and leather take it evenly, as a bloom
 	cover = clamp(mix(cover, film * (0.62 + 0.35 * fine + 0.25 * coarse), cloth), 0.0, 0.94);
+	// hands at work rub it off again: the leather keeps its colour, its seams and its shape
+	cover *= 1.0 - 0.50 * (leather + knit) - 0.20 * woven;
 	col = mix(col, dust_color * (0.85 + 0.3 * fine), cover);
 	ALBEDO = col;
 	ROUGHNESS = mix(rough, 0.95, clamp(cover * 1.5, 0.0, 1.0));
@@ -151,7 +159,8 @@ void fragment() {
 		float h = 0.45 * n0 + 0.35 * n1 + 0.20 * n2;
 		// it begins in patches low down and grows together
 		float m = crust * packs(car, up) * 1.45 + (h - 0.5) * 2.0 * (1.0 - 0.55 * crust) - 0.62;
-		float on = smoothstep(0.0, 0.09, m);
+		m -= 0.62 * max(leather + knit, step(1.5, straight.w)) + 0.30 * woven + 3.0 * gone;
+		float on = smoothstep(0.0, mix(0.34, 0.09, smoothstep(0.25, 0.8, crust)), m) * (1.0 - 0.25 * (leather + knit));
 		if (on > 0.0) {
 			float e0 = 0.020;
 			float e1 = 0.022;
@@ -164,6 +173,7 @@ void fragment() {
 			float deep = smoothstep(0.30, 0.68, h);          // hollows are darker
 			float snowy = smoothstep(0.45, 0.70, crust_color.g);         // soft, and light even in its hollows
 			vec3 mud = crust_color * mix(mix(0.55, 0.86, snowy), mix(1.15, 1.04, snowy), deep) * (0.85 + 0.25 * n2 + 0.30 * smoothstep(0.35, 0.65, texture(grain, q * 0.55 + 0.31).r)) * (1.0 + 0.22 * max(up, 0.0));
+			mud = mix(mud, dust_color * (0.80 + 0.25 * n2), 0.45 * (1.0 - crust_wet) * (1.0 - snowy));      // dry mud is pale
 			ALBEDO = mix(ALBEDO, mud, on);
 			ROUGHNESS = mix(ROUGHNESS, mix(0.93, 0.52 + 0.35 * n1, crust_wet), on);
 			METALLIC *= 1.0 - on;
@@ -172,4 +182,7 @@ void fragment() {
 			EMISSION *= 1.0 - 0.8 * on;
 		}
 	}
+	float drip = max(gone * step(washed, 8.0), soaked);
+	ROUGHNESS = mix(ROUGHNESS, ROUGHNESS * 0.35, drip * (1.0 - 0.6 * cloth));
+	ALBEDO *= 1.0 - 0.18 * drip;
 }

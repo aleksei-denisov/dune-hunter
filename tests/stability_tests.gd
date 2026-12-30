@@ -151,6 +151,24 @@ func _ground() -> void:
 				s.step(DT, 1.0, 0.0, 0.3)
 				low = minf(low, (s.pos.y - g.height(s.world_x(), s.world_z())) * g.normal(0, 0).y)
 		check(low > 0.05, "thrown at %d deg with 150 km/h: centre stays %.2f m above" % [deg, low])
+	# on its wheels: tyres are pressed flat, but the rims stay on top
+	var deepest := 0.0
+	var leap := 0.0
+	for fall in [6.0, 12.0, 20.0, 30.0]:
+		var g := Ground.new()
+		var s := BuggySim.new(p, g)
+		s.place(0, 0, 0, 1.0)
+		s.vel = Vector3(0, -fall, -40)
+		var down := false
+		for i in int(1.5 / DT):
+			s.step(DT, 0.0, 0.0, 0.0)
+			down = down or s.landing > 1.0 or s.fz[0] > 1.0
+			for w in 4:
+				deepest = maxf(deepest, s.radius[w] - (s.pos + s.basis * s._hub_local(w)).y + g.height(0, 0))
+			if down:
+				leap = maxf(leap, s.vel.y)
+	check(deepest < 0.30, "landing at up to 30 m/s the wheels sink %.2f m at most" % deepest)
+	check(leap < 3.0, "and it is not thrown back up (%.1f m/s)" % leap)
 	# a torn ground is as bad: the picture shows a slope where the wheels find a hole
 	var f := WorldField.new()
 	var rng := RandomNumberGenerator.new()
