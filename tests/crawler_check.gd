@@ -102,6 +102,27 @@ func _run() -> void:
 	check(sim.pos.distance_to(at) > 0.5, "and it pulls the carrier %.1f m" % sim.pos.distance_to(at))
 	await tap(KEY_G)
 	check(not sim.tied(), "G lets go")
+	var open := false
+	var felled := []
+	for n in 400:                                # and out in the open the anchor holds
+		var x := 60.0 + (n * 37) % 640
+		var z := 520.0 + (n * 53) % 190
+		if main.map.virgin(x, z) > 1.0 and main.map.deep(x, z) > 0.6:
+			felled = sim.trees.near(Vector3(x, 0, z), 50.0).filter(func(t): return not t.down)
+			for t in felled:
+				t.down = true
+			main._place(x, z, 0.0)
+			await wait(2)
+			await tap(KEY_G)
+			open = sim.tied()
+			break
+	at = sim.pos
+	await wait(240)
+	for t in felled:
+		t.down = false
+	check(open and sim.pos.distance_to(at) > 0.4, "without trees G digs in an anchor, it pulls %.1f m with %.0f N" % [sim.pos.distance_to(at), sim.pull])
+	await tap(KEY_R)
+	check(not sim.tied() and sim.pos.distance_to(at) < 35.0 and sim.basis.y.y > 0.8 and main.map.deep(sim.pos.x, sim.pos.z) < 0.5, "R puts it on firmer ground %.0f m away" % sim.pos.distance_to(at))
 	var place: Array = BogMap.PLACES[main.next]
 	var was: int = main.next
 	sim.place(place[1], place[2], 0.0)

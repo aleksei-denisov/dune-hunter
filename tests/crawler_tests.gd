@@ -68,7 +68,7 @@ func go(s: CrawlerSim, time: float, gas := 1.0, stop := 0.0, left := 0.0, right 
 
 func _init() -> void:
 	var want := OS.get_cmdline_user_args()
-	for g in ["rest", "drive", "turn", "slope", "mud", "swim", "logs", "gat", "grip", "weight", "speed", "road"]:
+	for g in ["rest", "drive", "turn", "slope", "mud", "swim", "logs", "gat", "grip", "weight", "speed", "free", "road"]:
 		if want.is_empty() or g in want:
 			print("Crawler: " + g)
 			call("_" + g)
@@ -358,6 +358,65 @@ func _speed() -> void:
 
 
 ## The whole loop with a simple driver: every place has to be reached.
+## Straight into the taiga from places far from the road, round the trees and nothing else.
+func _free() -> void:
+	var m := BogMap.new()
+	var forest := Forest.new(m)
+	var mud := 0
+	var land := 0
+	for z in range(20, 750, 6):
+		for x in range(20, 750, 6):
+			if m.virgin(x, z) > 0.3:
+				land += 1
+				mud += int(m.deep(x, z) > 0.36 and m.liquid(x, z) > 0.5)
+	print("        deep mud on %.0f %% of the land, %d trees" % [100.0 * mud / land, forest.all.size()])
+	check(mud > land * 0.18, "there is mud everywhere")
+	var dice := RandomNumberGenerator.new()
+	dice.seed = 5
+	var far := PackedFloat32Array()
+	var ruts := PackedFloat32Array()
+	var under := PackedFloat32Array()
+	while far.size() < 9:
+		var x := dice.randf_range(60, 700)
+		var z := dice.randf_range(300, 700)
+		if m.virgin(x, z) < 0.8 or absf(m.road_at(x, z).x) < 25.0 or not forest.near(Vector3(x, 0, z), 3.5).is_empty():
+			continue
+		var s := CrawlerSim.new(m, null, forest)
+		s.place(x, z, dice.randf() * TAU)
+		var want := s.heading()
+		var way := 0.0
+		var last := s.pos
+		var deepest := 0.0
+		for i in int(22.0 / DT):
+			if i % 24 == 0:                     # look for the freest way
+				var best := INF
+				for k in range(-6, 7):
+					var h := want + k * 0.2
+					var d := Vector2(sin(h), -cos(h))
+					var bad := absf(k) * 0.25
+					for t: Forest.Stem in forest.near(s.pos, 13.0):
+						var q := Vector2(t.x - s.pos.x, t.z - s.pos.z)
+						var u := q.dot(d)
+						if not t.down and t.r > 0.06 and u > 0.0 and absf(q.x * d.y - q.y * d.x) < 1.75:
+							bad += 9.0 / maxf(u - 1.0, 0.5)
+					if bad < best:
+						best = bad
+						s.set_meta("to", h)
+			var err := wrapf(float(s.get_meta("to")) - s.heading(), -PI, PI)
+			s.step(DT, clampf((4.5 - s.vx) * 1.2, 0.0, 1.0), 0.0, clampf(-err * 2.4, 0.0, 1.0), clampf(err * 2.4, 0.0, 1.0))
+			way += Vector2(s.pos.x - last.x, s.pos.z - last.z).length()
+			last = s.pos
+			deepest = maxf(deepest, s.sunk)
+		var back := s.pos + s.basis * Vector3(1.09, 0, 2.6)
+		print("        from (%3.0f, %3.0f): %3.0f m in 22 s, sank %.2f at most, rut %.2f, now %.1f km/h" % [x, z, way, deepest, m.work.rut(back.x, back.z), s.vx * 3.6])
+		far.append(way)
+		under.append(deepest)
+	far.sort()
+	under.sort()
+	check(far[2] > 12.0 and far[4] > 20.0, "one can leave the road anywhere: half get %.0f m in 22 s, the worst %.0f" % [far[4], far[0]])
+	check(under[4] > 0.15, "and it wades in mud: half sink over %.2f m" % under[4])
+
+
 func _road() -> void:
 	var m := BogMap.new()
 	var forest := Forest.new(m)

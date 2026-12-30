@@ -27,7 +27,8 @@ float surface(vec2 p, out float pool) {
 	vec2 w = worked(p);
 	float y = untouched(p) - w.r;
 	// old mud has been churned before, rain has rounded it
-	float old = smoothstep(0.08, 0.30, textureLod(t_deep, on_map(p), 0.0).r) * smoothstep(0.35, 0.55, textureLod(t_wet, on_map(p), 0.0).r);
+	float wet = textureLod(t_wet, on_map(p), 0.0).r;
+	float old = smoothstep(0.08, 0.30, textureLod(t_deep, on_map(p), 0.0).r) * smoothstep(0.35, 0.55, wet) * max(textureLod(t_road, on_map(p), 0.0).r, smoothstep(0.54, 0.64, wet));
 	y += max(roughness_of(w), 0.055 * old * (1.0 - smoothstep(0.05, 0.2, w.r))) * lumps(p * mix(0.45, 1.0, clamp(w.g * 3.0, 0.0, 1.0)));
 	pool = textureLod(t_pool, on_map(p), 0.0).r;
 	return y;
@@ -81,7 +82,7 @@ void fragment() {
 	float kneaded = clamp(w.g, 0.0, 1.0);
 	slope -= cut;
 	float sharp = 1.0 - smoothstep(0.01, 0.06, pixel);
-	float old_mud = smoothstep(0.08, 0.30, deep) * smoothstep(0.35, 0.55, wet) * (1.0 - clamp(w.g * 3.0, 0.0, 1.0)) * (1.0 - smoothstep(0.05, 0.2, w.r));
+	float old_mud = smoothstep(0.08, 0.30, deep) * smoothstep(0.35, 0.55, wet) * max(road, smoothstep(0.54, 0.64, wet)) * (1.0 - clamp(w.g * 3.0, 0.0, 1.0)) * (1.0 - smoothstep(0.05, 0.2, w.r));
 	float crease = 0.0;
 	if (old_mud > 0.02 && dist < 60.0) {
 		float q = 0.06;
@@ -115,6 +116,7 @@ void fragment() {
 
 	// mud: grey brown, darker and shinier the wetter it is
 	float paste = smoothstep(0.05, 0.16, deep * (0.7 + 0.6 * mid)) * smoothstep(0.18, 0.45, wet);
+	paste *= max(road, smoothstep(0.52, 0.64, wet + 0.22 * (mid - 0.5) + 0.10 * (fine - 0.5)));      // elsewhere moss and grass cover it
 	paste = max(paste, kneaded);
 	float bare = max(max(road, paste), smoothstep(0.02, 0.12, abs(w.r)));
 	vec3 m = texture(t_mud, p / 5.0).rgb;
@@ -179,7 +181,9 @@ void fragment() {
 	// brown water in ruts and hollows
 	float full = place.y - level_y;
 	if (full > 0.0005) {
-		float cover = smoothstep(0.0, 0.05, full);
+		// water stands level; where the swamp runs down to a bank there is only wet mud
+		float tilt = abs(texture(t_pool, on_map(p + vec2(0.7, 0.0))).r - texture(t_pool, on_map(p - vec2(0.7, 0.0))).r) + abs(texture(t_pool, on_map(p + vec2(0.0, 0.7))).r - texture(t_pool, on_map(p - vec2(0.0, 0.7))).r);
+		float cover = smoothstep(0.0, 0.05, full) * (1.0 - smoothstep(0.05, 0.16, tilt));
 		vec2 t = p * 0.35 + TIME * vec2(0.013, 0.009);
 		vec2 rip = vec2(texture(grain, t).r - texture(grain, t + vec2(0.012, 0.0)).r, texture(grain, t).r - texture(grain, t + vec2(0.0, 0.012)).r);
 		vec3 broth = mix(vec3(0.125, 0.091, 0.061), vec3(0.074, 0.054, 0.036), smoothstep(0.03, 0.40, full));

@@ -36,7 +36,7 @@ func _init(light: Look) -> void:
 	_lamps = _pick(Look.LAMPS, 398, func(i: int): sky.emit(look.hour, look.weather, i))
 	_fine = _pick(Look.NAMES, 480, func(i: int): pictured.emit(i))
 	var x := 40.0
-	for b in [["Заровнять колеи", "clear", "Button", 178.0], ["Круг заново", "again", "Button", 150.0], ["Пересесть в багги", "buggy", "RedKey", 212.0]]:
+	for b in [["Заровнять колеи", "clear", "Button", 178.0], ["Начать заново", "again", "Button", 160.0], ["Пересесть в багги", "buggy", "RedKey", 212.0]]:
 		var key := Button.new()
 		key.text = b[0]
 		key.theme_type_variation = b[2] if b[2] != "Button" else ""

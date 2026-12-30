@@ -70,23 +70,21 @@ class Page extends Control:
 		var ink := Shop.INK
 		var pen := Shop.PEN
 		draw_string(Shop.bold(), Vector2(40, 62), "ПУТЕВОЙ ЛИСТ", HORIZONTAL_ALIGNMENT_LEFT, -1, 38, ink)
-		draw_string(Shop.plain(), Vector2(40, 92), "Зимник, круг через перевал и озеро", HORIZONTAL_ALIGNMENT_LEFT, -1, 21, ink)
+		draw_string(Shop.plain(), Vector2(40, 92), "Места в тайге, в любом порядке", HORIZONTAL_ALIGNMENT_LEFT, -1, 21, ink)
 		draw_line(Vector2(36, 106), Vector2(size.x - 36, 106), ink, 2.0)
 		for i in BogMap.PLACES.size():
-			var y := 146.0 + i * 41.0
+			var y := 138.0 + i * 30.5
 			var got: bool = dash.done.has(i)
-			draw_line(Vector2(36, y + 11), Vector2(size.x - 36, y + 11), Color(ink, 0.22), 1.0)
-			draw_string(Shop.plain(), Vector2(40, y), "%d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 23, Color(ink, 0.7))
-			draw_string(Shop.bold() if i == next else Shop.plain(), Vector2(84, y), BogMap.PLACES[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 26, ink)
+			draw_line(Vector2(36, y + 8), Vector2(size.x - 36, y + 8), Color(ink, 0.22), 1.0)
+			draw_string(Shop.plain(), Vector2(40, y), "%d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 19, Color(ink, 0.7))
+			draw_string(Shop.plain(), Vector2(84, y), BogMap.PLACES[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 22, ink)
 			if got:
-				var wide := Shop.plain().get_string_size(BogMap.PLACES[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 26).x
+				var wide := Shop.plain().get_string_size(BogMap.PLACES[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x
 				var line := PackedVector2Array()
 				for k in 12:
 					line.append(Vector2(78 + (wide + 14) * k / 11.0, y - 8 + 2.5 * sin(k * 1.3 + i)))
 				draw_polyline(line, pen, 3.4, true)
-				draw_string(Shop.plain(), Vector2(size.x - 150, y), dash.done[i], HORIZONTAL_ALIGNMENT_RIGHT, 110, 25, pen)
-			elif i == next:
-				draw_arc(Vector2(48, y - 8), 21, 0.3, TAU + 0.1, 28, pen, 3.0, true)
+				draw_string(Shop.plain(), Vector2(size.x - 150, y), dash.done[i], HORIZONTAL_ALIGNMENT_RIGHT, 110, 21, pen)
 
 
 func _init(car: CrawlerSim) -> void:

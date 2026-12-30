@@ -298,12 +298,12 @@ func _seed(k: Vector2i, out: Array) -> void:
 		var h := map.virgin(x, z)
 		var worn := map._mix(map.worn, x, z)
 		var mud := map.deep(x, z)
-		if h < 0.10 or mud > 0.22 or map.rock(x, z) > 0.4 or worn > 0.35:
+		if h < 0.10 or (mud > 0.36 and map.liquid(x, z) > 0.55 and luck > 0.30) or map.rock(x, z) > 0.4 or worn > 0.35:
 			continue
 		var many := 0.45 + 1.1 * map._mid.get_noise_2d(x * 1.7 + 50.0, z * 1.7) + 0.5 * smoothstep(1.6, 0.3, h)
 		if luck > many:
 			continue
-		if h < 1.0:
+		if h < 1.0 or mud > 0.36:
 			s *= 1.7                  # sedge along the water
 		var c := cos(a) * s
 		var d := sin(a) * s

@@ -48,14 +48,23 @@ func _init(on: BogMap) -> void:
 			if x < 6.0 or z < 6.0 or x > BogMap.SIZE - 6.0 or z > BogMap.SIZE - 6.0:
 				continue
 			var h := map.virgin(x, z)
-			if h < 0.35 or map.deep(x, z) > 0.30 or map.rock(x, z) > 0.55:
+			if h < 0.35 or map.rock(x, z) > 0.55:
 				continue
-			var chance := 0.62 + 0.9 * groves.get_noise_2d(x, z)
+			# thickets and wide glades, one can drive between them
+			var chance := (0.66 + 0.9 * groves.get_noise_2d(x, z)) * (1.0 - 0.88 * map.glade(x, z))
+			var mire := map.deep(x, z) > 0.36 and map.liquid(x, z) > 0.55
+			if mire:
+				chance = 0.07              # dead trees stand in the swamp
+			elif map.liquid(x, z) > 0.46:
+				chance = maxf(chance, 0.22)
 			chance *= 1.0 - 0.8 * smoothstep(34.0, 52.0, h)
 			var d := absf(map.road_at(x, z).x)
 			if d < 3.3:
 				continue
-			if d < 6.0:
+			var side := map.trail_at(x, z)
+			if side < 2.7:
+				continue
+			if d < 6.0 or side < 4.5:
 				chance *= 0.35
 			if Vector2(x - 112, z - 664).length() < 17.0:
 				chance = 0.0
@@ -67,12 +76,12 @@ func _init(on: BogMap) -> void:
 			t.y = h
 			t.turn = turn
 			var dark := kinds.get_noise_2d(x, z)
-			if kind_luck < 0.26 or d < 5.0:
+			if kind_luck < 0.26 or d < 5.0 or side < 3.6:
 				t.kind = SAPLING
 				t.r = 0.022 + 0.028 * size_
 				t.tall = 2.6 + 3.0 * size_
 				t.holds = 1500.0 + 9000.0 * size_
-			elif kind_luck < 0.31:
+			elif kind_luck < 0.31 or mire:
 				t.kind = SNAG
 				t.r = 0.09 + 0.09 * size_
 				t.tall = 4.0 + 7.0 * size_

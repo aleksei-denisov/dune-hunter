@@ -2,6 +2,8 @@ class_name BogMap
 extends Ground
 ## The taiga the crawler drives in: 768 x 768 m, laid out by hand, always the same. A winter
 ## road runs in a loop over a pass, through a river, across a lake and through mud baths.
+## Nobody has to stay on it: the low ground is one swamp with dry islands, side tracks cross
+## the forest, there are glades between the trees, and the ground is soft everywhere.
 ##
 ## Every half metre the map knows the firm ground, the mud on top of it and how liquid that
 ## is. What the tracks do to it is kept apart, in Mudwork, and never goes away.
@@ -11,7 +13,7 @@ extends Ground
 const SIZE := 768.0
 const CELL := 0.5
 const N := 1537                  # nodes per side
-const VERSION := 18              # change it when the map changes, or the old file is used
+const VERSION := 21              # change it when the map changes, or the old file is used
 const TRACK := 1.09              # m from the middle to an old rut
 const DRY := -1000.0
 
@@ -43,7 +45,26 @@ const BATHS := [
 	["Прорва", 484, 651, 32, 15, -0.55, 1.15, 0.88],
 	["Кисель", 288, 682, 14, 7, 0.05, 0.75, 0.85],
 	["Жижа", 212, 689, 9, 6, 0.0, 0.50, 0.90],
+	# away from the road
+	["Барсучья топь", 205, 402, 25, 15, 0.2, 0.80, 0.78], ["Гнилая поляна", 320, 640, 20, 13, 1.4, 0.75, 0.72],
+	["Лосиная грязь", 162, 553, 22, 14, -0.5, 0.90, 0.80], ["Медвежий угол", 640, 600, 25, 17, 0.4, 0.85, 0.75],
+	["Дальний угол", 706, 345, 18, 10, 1.5, 0.70, 0.70], ["Сырой лог", 240, 332, 18, 9, 0.1, 0.60, 0.66],
 ]
+
+## Side tracks through the forest, x and z. Nobody has levelled them, they are only wet.
+const TRAILS := [
+	[[450, 426], [400, 408], [340, 414], [280, 396], [214, 402], [150, 430], [118, 468], [112, 520], [128, 590], [118, 648]],
+	[[300, 594], [322, 626], [318, 655], [350, 676]],
+	[[424, 592], [432, 632], [410, 678]],
+	[[470, 508], [510, 530], [546, 560]],
+	[[250, 606], [232, 560], [190, 540], [150, 560], [128, 590]],
+	[[280, 396], [300, 440], [336, 466], [340, 500], [328, 560], [336, 596]],
+	[[656, 286], [700, 310], [712, 370], [690, 420]],
+	[[214, 402], [190, 350], [240, 330], [300, 350], [340, 414]],
+	[[530, 594], [580, 620], [640, 600], [682, 550], [660, 505]],
+	[[640, 600], [604, 668], [540, 690], [462, 664]],
+]
+const SWAMP := 5.2               # m, height of the low ground
 
 const RIVER := [[-40, 470], [60, 492], [150, 470], [240, 500], [330, 470], [410, 486], [470, 482], [540, 464], [592, 452]]
 
@@ -53,6 +74,8 @@ const PLACES := [
 	["Каменный брод", 470, 482, 15], ["Подъём", 414, 322, 16], ["Перевал", 418, 236, 16], ["Глиняный овраг", 566, 210, 18],
 	["Топь", 656, 320, 24], ["Озеро, вплавь", 614, 448, 20], ["Скользкий берег", 590, 504, 12], ["Завал", 546, 560, 14],
 	["Прорва", 484, 651, 28], ["Кисель", 288, 682, 16], ["Двор", 104, 668, 16],
+	["Барсучья топь", 205, 402, 18], ["Гнилая поляна", 320, 640, 15], ["Лосиная грязь", 162, 553, 17], ["Медвежий угол", 640, 600, 19],
+	["Дальний угол", 706, 345, 14], ["Сырой лог", 240, 332, 14],
 ]
 
 const START := Vector3(112, 660, 1.35)        # x, z, heading
@@ -77,15 +100,22 @@ var _fine := FastNoiseLite.new()
 var _spots := FastNoiseLite.new()
 var _near := {}                        # Vector2i of 16 m -> numbers of road pieces close to it
 var _river := PackedVector2Array()
+var _trails: Array[PackedVector2Array] = []
+var _trail_near := {}                  # Vector2i of 16 m -> [trail, piece] close to it
+var _levels := PackedFloat32Array()    # height of every bath
+var _glades := FastNoiseLite.new()
 var _done := 0
 
 
 func _init(kept := true) -> void:
-	for k in [[_wide, 3, 0.0075, 4], [_mid, 4, 0.045, 3], [_fine, 5, 0.23, 3], [_spots, 6, 0.09, 2]]:
+	for k in [[_wide, 3, 0.0075, 4], [_mid, 4, 0.045, 3], [_fine, 5, 0.23, 3], [_spots, 6, 0.09, 2], [_glades, 7, 0.013, 2]]:
 		k[0].seed = k[1]
 		k[0].frequency = k[2]
 		k[0].fractal_octaves = k[3]
 	_lay_road()
+	_lay_trails()
+	for b: Array in BATHS:
+		_levels.append(bath_level(b))
 	work = Mudwork.new(self)
 	var t := Time.get_ticks_msec()
 	if not (kept and _load()):
@@ -128,6 +158,59 @@ func _lay_road() -> void:
 			var v := _spline(RIVER[maxi(i - 1, 0)], RIVER[i], RIVER[i + 1], RIVER[mini(i + 2, RIVER.size() - 1)], k / 12.0)
 			_river.append(Vector2(v[0], v[1]))
 	_river.append(Vector2(RIVER[-1][0], RIVER[-1][1]))
+
+
+func _lay_trails() -> void:
+	for t: Array in TRAILS:
+		var line := PackedVector2Array()
+		for i in t.size() - 1:
+			for k in 6:
+				var v := _spline(t[maxi(i - 1, 0)], t[i], t[i + 1], t[mini(i + 2, t.size() - 1)], k / 6.0)
+				line.append(Vector2(v[0], v[1]))
+		line.append(Vector2(t[-1][0], t[-1][1]))
+		for i in line.size() - 1:
+			var lo := line[i].min(line[i + 1]) - Vector2.ONE * 8.0
+			var hi := line[i].max(line[i + 1]) + Vector2.ONE * 8.0
+			for cz in range(floori(lo.y / 16.0), floori(hi.y / 16.0) + 1):
+				for cx in range(floori(lo.x / 16.0), floori(hi.x / 16.0) + 1):
+					var c := Vector2i(cx, cz)
+					if not _trail_near.has(c):
+						_trail_near[c] = []
+					_trail_near[c].append(Vector2i(_trails.size(), i))
+		_trails.append(line)
+
+
+## Metres to the middle of the nearest side track, 100 when there is none within 8 m.
+func trail_at(x: float, z: float) -> float:
+	var list = _trail_near.get(Vector2i(floori(x / 16.0), floori(z / 16.0)))
+	if list == null:
+		return 100.0
+	var best := 100.0 * 100.0
+	var p := Vector2(x, z)
+	for k: Vector2i in list:
+		var line := _trails[k.x]
+		best = minf(best, Geometry2D.get_closest_point_to_segment(p, line[k.y], line[k.y + 1]).distance_squared_to(p))
+	return sqrt(best)
+
+
+## How open the forest is: 0 a thicket .. 1 a glade.
+func glade(x: float, z: float) -> float:
+	return smoothstep(-0.16, 0.20, _glades.get_noise_2d(x, z))
+
+
+## The land without road and baths: height, rock, swamp 0 .. 1.
+func _land(x: float, z: float, wide: float, mid: float, fine: float) -> Vector3:
+	# a ridge from west to east, hills all around the edge
+	var over := (z - 232.0 + 26.0 * sin(x * 0.011)) / 74.0
+	var ridge := 62.0 * exp(-over * over) * (1.0 - 0.24 * exp(-pow((x - 418.0) / 34.0, 2.0)))
+	var edge := maxf(maxf(60.0 - x, x - 716.0), maxf(60.0 - z, z - 716.0))
+	var h := 6.0 + 9.0 * wide + 1.4 * mid + ridge * (1.0 + 0.35 * wide) + 0.30 * maxf(edge, 0.0)
+	var rocky := smoothstep(16.0, 40.0, h) * smoothstep(-0.25, 0.25, mid + 0.4 * wide)
+	h += rocky * (1.1 * fine + 1.6 * absf(mid))
+	# everything low is one flat swamp
+	if h < SWAMP + 6.0:
+		h = SWAMP + 1.2 * log(1.0 + exp((h - SWAMP) / 1.2))
+	return Vector3(h, rocky, smoothstep(7.3, 6.1, h))
 
 
 ## [metres to the middle of the road (right is positive), index with a fraction], INF when far away.
@@ -176,14 +259,10 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 	var wide := _wide.get_noise_2d(x, z)
 	var mid := _mid.get_noise_2d(x, z)
 	var fine := _fine.get_noise_2d(x, z)
-	# the land: a ridge from west to east, hills all around the edge
-	var over := (z - 232.0 + 26.0 * sin(x * 0.011)) / 74.0
-	var ridge := 62.0 * exp(-over * over) * (1.0 - 0.24 * exp(-pow((x - 418.0) / 34.0, 2.0)))
-	var edge := maxf(maxf(60.0 - x, x - 716.0), maxf(60.0 - z, z - 716.0))
-	var h := 6.0 + 9.0 * wide + 1.4 * mid + ridge * (1.0 + 0.35 * wide) + 0.30 * maxf(edge, 0.0)
-	var rocky := smoothstep(16.0, 40.0, h) * smoothstep(-0.25, 0.25, mid + 0.4 * wide)
-	h += rocky * (1.1 * fine + 1.6 * absf(mid))
-	h = maxf(h, 1.4 + 0.8 * mid)
+	var land := _land(x, z, wide, mid, fine)
+	var h := land.x
+	var rocky := land.y
+	var swamp := land.z
 	# river and lake
 	var lake := Vector2((x - 622.0) / 72.0, (z - 446.0) / 43.0).length() + 0.10 * mid + 0.08 * wide
 	h = lerpf(h, 1.0, smoothstep(1.5, 1.08, lake) * 0.9)
@@ -192,8 +271,19 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 	h = lerpf(h, -1.5 - 0.5 * mid, smoothstep(14.5, 6.0, r))
 	h = lerpf(h, -3.0 + 0.4 * mid, smoothstep(1.03, 0.72, lake))
 	h += 0.10 * fine
-	var soft := 0.035
-	var liquid := 0.25
+	swamp *= smoothstep(15.0, 36.0, r) * smoothstep(1.05, 1.5, lake)
+	# rotten leaves and roots over wet clay
+	var spot := clampf(0.5 + 1.3 * _spots.get_noise_2d(x + 200.0, z), 0.0, 1.0)
+	var valley := smoothstep(22.0, 9.0, h)
+	var soft := lerpf(0.035, 0.10 + 0.20 * spot, valley)
+	var liquid := lerpf(0.25, 0.47, valley)
+	var water := DRY
+	if swamp > 0.0:
+		var island := smoothstep(0.10, 0.28, _mid.get_noise_2d(x * 1.3 + 300.0, z * 1.3))
+		h += swamp * (0.12 * fine + 0.26 * _spots.get_noise_2d(x * 1.4, z * 1.4 + 90.0) + 0.45 * island)
+		var mire := swamp * (1.0 - 0.9 * island)
+		soft = lerpf(soft, 0.45 + 0.55 * spot, mire)
+		liquid = lerpf(liquid, 0.64 + 0.18 * clampf(0.5 + mid, 0.0, 1.0), mire)
 	if h < 0.3:                     # silt under the water and a wet shore
 		soft = 0.12
 		liquid = 0.55
@@ -202,7 +292,14 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 	var d := absf(at.x)
 	var tread := 0.0
 	var steep_rock := 0.0
-	var water := DRY
+	var side := trail_at(x, z)
+	if side < 5.0 and h > 0.3:
+		var on := smoothstep(2.9, 1.5, side + 0.7 * fine) * (1.0 - 0.8 * rocky)
+		var patch := clampf(0.8 + 1.2 * _spots.get_noise_2d(x, z), 0.3, 1.5)
+		soft = maxf(soft, lerpf(soft, 0.62 * patch * lerpf(0.4, 1.0, valley), on))
+		liquid = maxf(liquid, lerpf(liquid, 0.64, on))
+		h -= 0.24 * on * exp(-pow((side - TRACK) / 0.32, 2.0)) * clampf(0.7 + 1.5 * _spots.get_noise_2d(z * 1.3, x * 1.3), 0.0, 1.3)
+		tread = on * 0.9
 	if d < 34.0:
 		var i := int(at.y) % road.size()
 		var j := (i + 1) % road.size()
@@ -211,7 +308,9 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 		var in_water := smoothstep(0.6, -0.4, high)
 		var on := smoothstep(26.0 - 10.0 * in_water, 4.5, d + 2.0 * mid)
 		h = lerpf(h, high + 0.16 * fine * (1.0 - in_water) + 0.25 * mid, on)
-		tread = smoothstep(3.6, 1.9, d + 0.9 * fine)
+		var main_ := smoothstep(3.6, 1.9, d + 0.9 * fine)
+		var other := tread
+		tread = main_
 		var m := road_mud[i].lerp(road_mud[j], t)
 		var patch := clampf(0.75 + 1.3 * _spots.get_noise_2d(x, z), 0.25, 1.6)
 		# down in the taiga the road has been churned knee-deep, on the rock there is little
@@ -223,6 +322,7 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 		# others have been here before
 		var rut := exp(-pow((d - TRACK) / 0.32, 2.0)) * clampf(0.7 + 1.5 * _spots.get_noise_2d(at.y * 2.0, 40.0 + signf(at.x) * 9.0), 0.0, 1.3)
 		h -= rut * minf(0.10 + m.x * 0.6, 0.32) * (1.0 - in_water)
+		tread = maxf(main_, other)
 		steep_rock = smoothstep(12.0, 22.0, high)
 		if steep_rock > 0.0:
 			# the climb is stone: steps, slabs, washed-out gutters
@@ -233,7 +333,6 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 			h -= steep_rock * gutter * 0.38
 			rocky = maxf(rocky, steep_rock * up_side * 0.9)
 			rocky = lerpf(rocky, rocky * 0.25, tread * (1.0 - up_side))
-	var top := h
 	# boulders
 	var cx := floorf(x / 5.0)
 	var cz := floorf(z / 5.0)
@@ -249,8 +348,11 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 			h += tall * sqrt(1.0 - q * q)
 			rocky = 1.0
 			soft = 0.0
+	if swamp > 0.0:              # one water level under all of it, not where the road or a bank goes lower
+		water = maxf(water, SWAMP + 0.06 - 4.0 * maxf(SWAMP - 0.25 - h, 0.0))
 	# mud baths
-	for b: Array in BATHS:
+	for n in BATHS.size():
+		var b: Array = BATHS[n]
 		var bx: float = x - b[1]
 		var bz: float = z - b[2]
 		if absf(bx) > 60.0 or absf(bz) > 60.0:
@@ -260,7 +362,7 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 		var e := Vector2((bx * c + bz * s) / b[3], (-bx * s + bz * c) / b[4]).length() + 0.22 * mid + 0.05 * fine
 		if e > 2.4:
 			continue
-		var level := bath_level(b)
+		var level := _levels[n]
 		h = lerpf(h, level + 0.35 * smoothstep(1.0, 1.5, e) + 0.10 * mid, smoothstep(2.3, 1.05, e))
 		var inside := smoothstep(1.03, 0.62, e)
 		if inside > 0.0:
@@ -271,16 +373,18 @@ func _node(x: float, z: float) -> PackedFloat32Array:
 			rocky *= 1.0 - inside
 			# the crust hides it: it stands lower and shows in the hollows and in every rut
 			water = level - lerpf(0.26, 0.12, smoothstep(0.65, 0.95, b[7])) + 0.17 * smoothstep(0.05, 0.40, _spots.get_noise_2d(x * 0.7 + 50.0, z * 0.7))
-		top = h
 	if h < 0.0:
 		water = DRY
 	soft *= 1.0 - 0.85 * rocky
 	return PackedFloat32Array([h - soft, soft, liquid, water, rocky, tread])
 
 
-## Height at which the mud of a bath stands: a little below the road that leads through it.
+## Height at which the mud of a bath stands: a little below the road that leads through it, or
+## below the forest around it.
 func bath_level(b: Array) -> float:
 	var at := road_at(b[1], b[2])
+	if absf(at.x) > 20.0:
+		return _land(b[1], b[2], _wide.get_noise_2d(b[1], b[2]), 0.0, 0.0).x - 0.15
 	return lerpf(road[int(at.y) % road.size()].y, road[(int(at.y) + 1) % road.size()].y, at.y - floorf(at.y)) - 0.22
 
 

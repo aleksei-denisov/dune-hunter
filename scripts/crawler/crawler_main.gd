@@ -52,6 +52,7 @@ var _spent := 0.0                      # s of physics
 var _shot := OS.get_environment("DH_SHOT")
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
 var _pilot: CrawlerDriver
+var _straight := false                 # DH_FROM=x,z,heading: straight ahead from there
 
 
 func _ready() -> void:
@@ -81,7 +82,7 @@ func _paint_loading() -> void:
 	_loading.draw_texture_rect(Shop.pic("enamel"), Rect2(Vector2.ZERO, s), true, Color(0.62, 0.62, 0.62))
 	var font := Shop.bold()
 	Shop.cut(_loading, font, Vector2(0, s.y * 0.46), "Зимник", int(72 * k), Shop.BONE, HORIZONTAL_ALIGNMENT_CENTER, s.x)
-	Shop.cut(_loading, Shop.plain(), Vector2(0, s.y * 0.53), "768 метров тайги, круг через перевал и озеро", int(23 * k), Shop.FADED, HORIZONTAL_ALIGNMENT_CENTER, s.x)
+	Shop.cut(_loading, Shop.plain(), Vector2(0, s.y * 0.53), "Тайга, болота, перевал и озеро. Ехать можно куда угодно", int(23 * k), Shop.FADED, HORIZONTAL_ALIGNMENT_CENTER, s.x)
 	# a track that rolls while the map is made
 	var t := Time.get_ticks_msec() * 0.001
 	for i in 25:
@@ -143,6 +144,10 @@ func _build(made: Array) -> void:
 	if _auto:
 		_pilot = CrawlerDriver.new(sim, map, maxf(at, map.road_at(sim.pos.x, sim.pos.z).y))
 		cam_mode = int(OS.get_environment("DH_CAM"))
+		var from := OS.get_environment("DH_FROM").split_floats(",")
+		if from.size() == 3:
+			_place(from[0], from[1], from[2])
+			_straight = true
 		var o := OS.get_environment("DH_ORBIT").split_floats(",")
 		if o.size() == 3:
 			_orbit = Vector2(o[0], o[1])
@@ -204,6 +209,15 @@ func _signs() -> void:
 		var way := map.road_heading(at)
 		var right := Vector3(cos(way), 0, sin(way))
 		var spot := Vector3.INF
+		var place := Vector3(BogMap.PLACES[i][1], 0, BogMap.PLACES[i][2])
+		if Vector2(p.x - place.x, p.z - place.z).length() > 45.0:       # far from the road: at its own edge
+			for n in 60:
+				var q: Vector3 = place + Vector3(sin(n * 2.4), 0, -cos(n * 2.4)) * (BogMap.PLACES[i][3] * 0.6 + n * 0.35)
+				if spot == Vector3.INF and map.virgin(q.x, q.z) > 0.25 and map.deep(q.x, q.z) < 0.32 and trees.near(q, 1.5).is_empty():
+					spot = Vector3(q.x, map.virgin(q.x, q.z), q.z)
+					way = atan2(place.x - q.x, -(place.z - q.z))
+			p = place
+			right = Vector3.ZERO
 		for off: float in [3.6, 4.6, 5.8, 7.5]:          # on dry ground beside the road
 			for s: float in [1.0, -1.0]:
 				var q := p + right * off * s
@@ -303,7 +317,9 @@ func _physics_process(dt: float) -> void:
 		return
 	var began := Time.get_ticks_usec()
 	view.remember()
-	if _pilot:
+	if _pilot and _straight:
+		sim.step(dt, 1.0, 0.0, 0.0, 0.0)
+	elif _pilot:
 		_pilot.drive(dt)
 	else:
 		_by_hand(dt)
@@ -363,15 +379,33 @@ func _by_hand(dt: float) -> void:
 
 func _route() -> void:
 	var here := Vector2(sim.pos.x, sim.pos.z)
-	if next < BogMap.PLACES.size():
-		var p: Array = BogMap.PLACES[next]
-		if here.distance_to(Vector2(p[1], p[2])) < p[3]:
-			view.dash.done[next] = _clock(ride)
-			hud.say("%s, %s" % [p[0], _clock(ride)], 4.0)
+	for i in BogMap.PLACES.size():
+		var p: Array = BogMap.PLACES[i]
+		if view.dash.done.has(i) or here.distance_to(Vector2(p[1], p[2])) > p[3]:
+			continue
+		view.dash.done[i] = _clock(ride)
+		hud.say("%s, %s" % [p[0], _clock(ride)], 4.0)
+		while view.dash.done.has(next):          # the first one still missing
 			next += 1
-			if next == BogMap.PLACES.size():
-				hud.say("Круг пройден за %s" % _clock(ride), 9.0)
-			view.dash.note(next)
+		if view.dash.done.size() == BogMap.PLACES.size():
+			hud.say("Объехал всю тайгу за %s" % _clock(ride), 9.0)
+		view.dash.note(next)
+
+
+## Back on its tracks, on the firmest free spot close by.
+func _set_free() -> void:
+	var best := Vector3(sim.pos.x, sim.pos.z, INF)
+	for n in 160:
+		var far := 1.0 + n * 0.16
+		var x := clampf(sim.pos.x + cos(n * 2.4) * far, 5.0, BogMap.SIZE - 5.0)
+		var z := clampf(sim.pos.z + sin(n * 2.4) * far, 5.0, BogMap.SIZE - 5.0)
+		var bad := far * 0.03 + map.deep(x, z) * map.liquid(x, z) * 2.0 + maxf(map.work.rut(x, z), 0.0) * 2.0 + 3.0 * map.water(x, z)
+		bad += 4.0 * (1.0 - map.normal(x, z, 2.0).y)
+		for t: Forest.Stem in trees.near(Vector3(x, 0, z), 3.4):
+			bad += 5.0 if not t.down else 0.0
+		if bad < best.z:
+			best = Vector3(x, z, bad)
+	_place(best.x, best.y, sim.heading())
 
 
 static func _clock(s: float) -> String:
@@ -517,7 +551,7 @@ func _asked(what: String) -> void:
 			view.dash.done.clear()
 			view.dash.note(0)
 			_place(BogMap.START.x, BogMap.START.y, BogMap.START.z)
-			hud.say("Круг начат заново")
+			hud.say("Начато заново")
 		"buggy":
 			_change_vehicle()
 			return
@@ -547,6 +581,16 @@ func _winch() -> void:
 			ahead = c
 	var tree := trees.anchor(sim.bow(), ahead, CrawlerSim.WINCH_LONG)
 	if tree == null:
+		# out in the open the anchor is dug in
+		var way := Vector3(ahead.x, 0, ahead.z).normalized()
+		for far: float in [30.0, 24.0, 18.0, 36.0]:
+			var q := sim.bow() + way * far
+			if q.x > 4.0 and q.z > 4.0 and q.x < BogMap.SIZE - 4.0 and q.z < BogMap.SIZE - 4.0 and map.height(q.x, q.z) > 0.2:
+				sim.tie(Vector3(q.x, map.height(q.x, q.z) + 0.15, q.z))
+				sim.reeling = true
+				sound.shot("shift", 0.4, 0.5)
+				hud.say("Деревьев нет, трос на якоре, %d м" % roundi(sim.rope))
+				return
 		hud.say("Впереди не за что зацепиться")
 		return
 	sim.tie(Vector3(tree.x, tree.y + 0.7, tree.z))
@@ -630,7 +674,7 @@ func _pressed(k: Key) -> void:
 		KEY_F:
 			view.glass.running = not view.glass.running
 		KEY_L: hud.want_sheet = not hud.want_sheet
-		KEY_R: _on_road(clampf(map.road_at(sim.pos.x, sim.pos.z).y, 1.0, map.road.size() - 3.0))
+		KEY_R: _set_free()
 		KEY_M:
 			sim.manual = not sim.manual
 			hud.say("Коробка: ручная, E и Q" if sim.manual else "Коробка: автомат")

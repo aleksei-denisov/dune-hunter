@@ -72,6 +72,13 @@ func _init(on: BogMap) -> void:
 	# and some that somebody left lying near the baths
 	for k in [[366, 588, 0.4], [368, 589, 0.5], [478, 632, 1.9], [480, 631, 2.1], [664, 288, 0.2]]:
 		_lay(k[0], k[1], k[2], 4.0, 0.13, false, true, 0.0)
+	# fallen across the side tracks
+	for t in map._trails:
+		for n in t.size() / 9:
+			var i := dice.randi_range(2, t.size() - 3)
+			var d := t[i + 1] - t[i]
+			if map.virgin(t[i].x, t[i].y) > 0.6:
+				_lay(t[i].x + dice.randf_range(-1.0, 1.0), t[i].y + dice.randf_range(-1.0, 1.0), atan2(d.x, -d.y) + PI * 0.5 + dice.randf_range(-0.6, 0.6), dice.randf_range(4.5, 7.0), dice.randf_range(0.11, 0.19), false, dice.randf() < 0.5, 0.0)
 	var loose := all.filter(func(t): return not t.fixed)
 	for n in 200:                     # let them fall into place
 		for t in all:
