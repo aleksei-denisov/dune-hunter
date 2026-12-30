@@ -153,6 +153,8 @@ func update() -> void:
 		var on := sim.grounded(i)
 		var slip := absf(sim.slip_speed[i])
 		var spray := clampf(slip / 9.0 + sim.speed() / 55.0 + absf(sin(sim.alpha[i])) * sim.speed() / 25.0, 0.0, 1.0) * (0.45 + sim.soft[i]) * sim.surfaces[i].dust * dry
+		var pool := sim.surfaces[i].pool
+		spray = maxf(spray, pool * clampf(sim.speed() / 14.0, 0.0, 1.0))      # water out of a puddle
 		var e := _dust[i]
 		e.emitting = on and spray > 0.05
 		e.amount_ratio = clampf(spray, 0.0, 1.0)
@@ -162,7 +164,7 @@ func update() -> void:
 		e.global_transform = Transform3D(back, contact)
 		var pm := e.process_material as ParticleProcessMaterial
 		pm.initial_velocity_max = 2.5 + minf(slip, 14.0) * 0.75
-		pm.color = sim.surfaces[i].color.linear_to_srgb().lightened(0.18)
+		pm.color = sim.surfaces[i].color.linear_to_srgb().lightened(0.18).lerp(Color(0.62, 0.62, 0.60), pool * 0.8)
 		_rut(i, on, hub)
 
 

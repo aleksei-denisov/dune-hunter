@@ -6,6 +6,7 @@ extends RefCounted
 
 var slope := 0.0
 var soft := 0.0
+var wet := 0.0         # 1 = it has rained
 
 
 func height(_x: float, z: float) -> float:

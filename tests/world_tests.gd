@@ -1,5 +1,5 @@
 extends SceneTree
-## The endless world. Groups: field | roads | surfaces | highway | tour | tiles | climb | summit1..3
+## The endless world. Groups: field | roads | surfaces | highway | tour | tiles | climb | wet | summit1..3
 ##   godot --headless --path . --script res://tests/world_tests.gd -- roads
 
 const DT := 1.0 / 120.0
@@ -9,8 +9,11 @@ var failures := 0
 ## Level ground of one kind.
 class Flat extends Ground:
 	var kind: Surface
+	var pool := 0.0
 	func surface(_x: float, _z: float, _h: float, _up: float, out: Surface) -> void:
 		WorldField._become(out, kind)
+		out.pool = pool
+		out.soak(wet)
 
 
 ## Level, then one even slope up along -Z.
@@ -23,7 +26,7 @@ class Slope extends Flat:
 
 
 func _init() -> void:
-	var groups := {"field": _field, "roads": _roads, "surfaces": _surfaces, "highway": _highway, "tour": _tour, "tiles": _tiles, "climb": _climb, "gullies": _gullies, "summit1": _summit.bind(1), "summit2": _summit.bind(2), "summit3": _summit.bind(3)}
+	var groups := {"field": _field, "roads": _roads, "surfaces": _surfaces, "highway": _highway, "tour": _tour, "tiles": _tiles, "climb": _climb, "wet": _wet, "gullies": _gullies, "summit1": _summit.bind(1), "summit2": _summit.bind(2), "summit3": _summit.bind(3)}
 	var asked := OS.get_cmdline_user_args()
 	for name in groups:
 		if asked.is_empty() or name in asked:
@@ -57,8 +60,9 @@ func climber(g: Ground) -> BuggySim:
 
 
 ## Does it pull away on this slope from a standstill?
-func climbs(kind: Surface, degrees: float, best: bool) -> bool:
+func climbs(kind: Surface, degrees: float, best: bool, wet := 0.0) -> bool:
 	var g := Slope.new()
+	g.wet = wet
 	g.kind = kind
 	g.rise = tan(deg_to_rad(degrees))
 	var s := climber(g) if best else new_car(g)
@@ -375,6 +379,85 @@ func _surfaces() -> void:
 	var at := f.find_region(WorldField.LAKE, 0, 0)
 	f.surface(at.x, at.y, f.height(at.x, at.y), 1.0, s)
 	check(s.soft < 0.05 and s.crack > 0.0, "a dry lake is hard and cracked (%s)" % s.name)
+
+
+## Metres to stop from this speed.
+func _stop_from(kind: Surface, v: float, wet: float) -> float:
+	var g := Flat.new()
+	g.kind = kind
+	g.wet = wet
+	var s := new_car(g)
+	s.place(0, 0, 0)
+	for i in 60:
+		s.step(DT, 0, 0, 0)
+	s.roll_at(v)
+	var from := s.pos.z
+	for i in 2400:
+		s.step(DT, 0, 1, 0)
+		if s.speed() < 0.4:
+			break
+	return from - s.pos.z
+
+
+## What rain does to the ground under the wheels.
+func _wet() -> void:
+	print("Rain")
+	var more := {}
+	for k in ["TARMAC", "DIRT_ROAD", "CLAY", "GRAVEL", "SAND_FIRM"]:
+		var kind: Surface = WorldField[k]
+		var dry := _stop_from(kind, 20.0, 0.0)
+		var wet := _stop_from(kind, 20.0, 1.0)
+		more[k] = wet / dry
+		print("        %-14s stops from 72 km/h in %.0f m dry and %.0f m wet" % [kind.name, dry, wet])
+	check(more.TARMAC > 1.2 and more.TARMAC < 1.6, "a wet road is slippery")
+	check(more.CLAY > more.DIRT_ROAD and more.DIRT_ROAD > more.GRAVEL and more.GRAVEL < 1.2, "clay turns into grease, gravel hardly cares")
+	check(more.SAND_FIRM < 1.05, "wet sand holds as well as dry")
+	check(_stop_from(WorldField.TARMAC, 33.0, 1.0) / _stop_from(WorldField.TARMAC, 33.0, 0.0) > more.TARMAC, "the faster, the more the film of water costs")
+	var loose := Surface.new()
+	WorldField._become(loose, WorldField.SAND_FIRM)
+	loose.soft = 0.9
+	check(not climbs(loose, 18.0, false) and climbs(loose, 18.0, false, 1.0), "rain packs loose sand: it climbs what it could not when dry")
+	var g := Flat.new()
+	g.kind = WorldField.TARMAC
+	g.wet = 1.0
+	g.pool = 1.0
+	var s := new_car(g)
+	s.place(0, 0, 0)
+	for i in 60:
+		s.step(DT, 0, 0, 0)
+	s.roll_at(25.0)
+	s.step(DT, 0, 0, 0)
+	var fast := s._afloat[0]
+	s.roll_at(6.0)
+	s.step(DT, 0, 0, 0)
+	check(fast > 0.6 and s._afloat[0] < 0.01, "at 90 km/h it floats on a puddle, at 20 it does not")
+	var f := WorldField.new()
+	var at := f.find_region(WorldField.LAKE, 0, 0)
+	var sand := f.find_region(WorldField.DUNES, 0, 0)
+	var here := Surface.new()
+	var count := [0, 0, 0]
+	for i in 900:
+		var d := Vector2(i % 30, i / 30) * 3.1
+		for k in 3:
+			f.wet = 0.0 if k == 0 else 1.0
+			var q: Vector2 = (sand if k == 2 else at) + d
+			f.surface(q.x, q.y, f.height(q.x, q.y), f.normal(q.x, q.y).y, here)
+			count[k] += int(here.pool > 0.5)
+	check(count[0] == 0 and count[1] > 20 and count[1] < 400 and count[2] == 0, "puddles stand on the lake bed in the rain (%d%%), none when dry and none in the dunes" % (count[1] / 9))
+	var found := f.find_road(0, 0, WorldField.ASPHALT, -1)
+	var road := RoadDriver.new(f, found[0], found[1])
+	var c := new_car(f)
+	var p := road.point()
+	c.place(p.x, p.y, road.heading())
+	var away := 0.0
+	for i in int(40.0 / DT):
+		var limit := 0.0 if road.ended else minf(22.0, road.safe_speed(c, 2.6))
+		c.step(DT, 0.6 if c.vx < limit else 0.0, 0.5 if c.vx > limit + 2.0 else 0.0, road.steer(c) * 0.35)
+		if maxf(absf(c.pos.x), absf(c.pos.z)) > 512.0:
+			c.rebase(roundf(c.pos.x / 512.0) * 512.0, roundf(c.pos.z / 512.0) * 512.0)
+		if not road.ended:
+			away = maxf(away, f.roads(c.world_x(), c.world_z()).near)
+	check(away < 7.0 and c.basis.y.y > 0.9, "a wet road through its puddles at 80 km/h: at most %.1f m from the middle" % away)
 
 
 ## Follow roads for a long time: no jumps in the ground, no flips.

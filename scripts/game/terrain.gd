@@ -37,9 +37,7 @@ func _init(world: WorldField) -> void:
 	tex.height = 512
 	tex.seamless = true
 	tex.generate_mipmaps = true
-	var n := FastNoiseLite.new()
-	n.frequency = 0.02
-	tex.noise = n
+	tex.noise = WorldField.stain_noise()
 	_material.set_shader_parameter("grain", tex)
 	for t in ["t_sand:sand", "t_soil:soil", "c_soil:soil_color", "t_mud:mud", "t_rock:rock"]:
 		_material.set_shader_parameter(t.get_slice(":", 0), load("res://assets/textures/%s.png" % t.get_slice(":", 1)))

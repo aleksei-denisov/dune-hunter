@@ -82,6 +82,7 @@ var fx_w := PackedFloat64Array([0, 0, 0, 0])
 var fy_w := PackedFloat64Array([0, 0, 0, 0])
 var slip_speed := PackedFloat64Array([0, 0, 0, 0])  # m/s the tread moves over the sand
 var soft := PackedFloat64Array([0, 0, 0, 0])
+var _afloat := PackedFloat64Array([0, 0, 0, 0])   # share of grip lost to water under the tyre
 var peak := PackedFloat64Array([1, 1, 1, 1])      # slip of best grip, times that on sand
 var surfaces: Array[Surface] = [Surface.new(), Surface.new(), Surface.new(), Surface.new()]
 var spin_angle := PackedFloat64Array([0, 0, 0, 0])  # rad, for drawing
@@ -334,7 +335,7 @@ static func _held(mu: float, full: float) -> float:
 
 
 func _grip(i: int, over: float) -> float:
-	return _mu0[i] * surfaces[i].grip * (1.0 - p.soft_grip_loss * soft[i]) * clampf(1.0 - p.load_sensitivity * over, 0.6, 1.15)
+	return _mu0[i] * surfaces[i].grip * (1.0 - _afloat[i]) * (1.0 - p.soft_grip_loss * soft[i]) * clampf(1.0 - p.load_sensitivity * over, 0.6, 1.15)
 
 
 ## Combined slip: [Fx, Fy] for slip ratio k and slip angle al.
@@ -494,6 +495,9 @@ func _probe_ground(dt: float) -> void:
 		# sand: the wheel sinks with load, digs in while it spins, leaves the hole as it rolls on
 		var load_f := clampf(fz[i] / _static_load[i], 0.0, 2.0)
 		var rolled := (vel - _plane_n[i] * vel.dot(_plane_n[i])).length()
+		# a soft tyre at 0.9 bar rides up on standing water from about 60 km/h (6.35 * sqrt(kPa)),
+		# on the thin film of a wet road only much faster and not completely
+		_afloat[i] = maxf(0.75 * s.pool * smoothstep(9.0, 21.0, rolled), 0.35 * s.film * smoothstep(14.0, 38.0, rolled))
 		dig[i] += dt * (0.022 * loose * (0.25 + soft[i]) * minf(absf(slip_speed[i]), 14.0) * minf(load_f, 1.2) - dig[i] * rolled / 1.6)
 		dig[i] = clampf(dig[i], 0.0, DIG_MAX * loose * (0.3 + 0.7 * soft[i]))
 		var want := SINK_SOFT * soft[i] * load_f + dig[i]
@@ -692,6 +696,8 @@ func _substep(h: float) -> void:
 		var planing := lerpf(1.0, 0.6, smoothstep(4.0, 20.0, absf(vl[i])))
 		var crr := p.roll_firm * surfaces[i].roll * (1.0 + pow(vl[i] / 40.0, 2.0)) + p.roll_soft * soft[i] * planing + 1.8 * dig[i]
 		var roll := fz[i] * crr * clampf(vl[i] / 0.5, -1.0, 1.0)
+		if fz[i] > 0.0:      # pushing the water of a puddle aside, until the wheel planes over it
+			roll += surfaces[i].pool * signf(vl[i]) * minf(3.0 * vl[i] * vl[i], 1300.0)
 		var long_f := fwd_w[i] * (t.x - roll)
 		var side_f := side_w[i] * t.y
 		var total := n * fz[i] + long_f + side_f

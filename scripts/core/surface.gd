@@ -12,5 +12,17 @@ var ripple := 0.0     # wind ripples (sand)
 var crack := 0.0      # dried mud
 var rock := 0.0       # bare rock
 var snow := 0.0
+# what rain does to it: times the grip, times the looseness, added looseness (mud), times the rolling resistance
+var rained := Vector4(1, 1, 0, 1)
+var film := 0.0       # how well water stays on top as a film: 1 = asphalt, 0 = it soaks away
+var pool := 0.0       # standing water under the wheel, 0 .. 1
 var cover := 0.0      # sand blown over a road
 var name := "песок"
+
+
+## Turns the dry ground into wet ground. wet: 0 dry .. 1 after long rain.
+func soak(wet: float) -> void:
+	grip *= lerpf(1.0, rained.x, wet)
+	soft = clampf(soft * lerpf(1.0, rained.y, wet) + rained.z * wet, 0.0, 1.0)
+	roll *= lerpf(1.0, rained.w, wet)
+	film *= wet

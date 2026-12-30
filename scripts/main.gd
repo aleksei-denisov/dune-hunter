@@ -65,6 +65,7 @@ var _coarse := 0           # frames without the finest ground under the buggy
 
 func _ready() -> void:
 	field = WorldField.new()
+	WorldField.stains()        # now, so the first rain does not stutter
 	sim = BuggySim.new(BuggyParams.load_json("res://data/vehicles/buggy.json"), field)
 	var store := SetupStore.new(sim.p, Garage.keys(), setups_file if not _auto else "user://setups_auto.json", Garage.limits())
 	store.load_current(sim.p)
@@ -266,6 +267,7 @@ func _physics_process(dt: float) -> void:
 		angle = wheel.update(sim, steer_in if stick_used else turn, not stick_used, dt)
 	else:
 		angle = HandSteer.angle(sim, steer_in)
+	field.wet = Look.wet
 	sim.step(dt, gas, stop, angle)
 	hud.distance += (sim.pos - before).length()
 	if sim.landing > 2.0:

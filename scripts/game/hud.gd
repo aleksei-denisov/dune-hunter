@@ -102,7 +102,7 @@ func _wheels(at: Vector2) -> void:
 	var soft := (sim.soft[0] + sim.soft[1] + sim.soft[2] + sim.soft[3]) * 0.25
 	var dug := maxf(sim.dig[2], sim.dig[3]) * 100.0
 	_text(at + Vector2(10, 18), "зарылся %d см   %.1f g" % [roundi(dug), sim.accel.length() / 9.81], 13)
-	_text(at + Vector2(10, 208), "%s, рыхлость %d%%" % [sim.surfaces[2].name, roundi(soft * 100)], 13)
+	_text(at + Vector2(10, 208), "%s%s, рыхлость %d%%" % [sim.surfaces[2].name, ", лужа" if sim.surfaces[2].pool > 0.3 else ", мокро" if sim.ground.wet > 0.5 else "", roundi(soft * 100)], 13)
 
 
 func _help(a: float) -> void:

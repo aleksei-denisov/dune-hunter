@@ -46,24 +46,27 @@ var _mesa: FastNoiseLite
 var _river: FastNoiseLite
 var net: RoadNet
 var _lock := Mutex.new()
+static var _stains: Image
 
-# name, grip, soft, peak, roll, dust, colour
-static var SAND_FIRM := _kind("плотный песок", 1.0, 0.0, 1.0, 1.0, 1.0, "dcb47a")
-static var GRAVEL := _kind("гравий", 0.92, 0.08, 0.75, 0.75, 0.7, "9c8768")
-static var CLAY := _kind("сухая глина", 1.05, 0.0, 0.5, 0.42, 0.55, "d9c8a6")
-static var SALT := _kind("соль", 0.88, 0.0, 0.5, 0.45, 0.4, "f1ede4")
-static var REDROCK := _kind("красный камень", 1.08, 0.0, 0.5, 0.40, 0.35, "b0603a")
-static var REDSOIL := _kind("красный грунт", 0.95, 0.10, 0.75, 0.72, 0.9, "c07a4c")
-static var ROCK := _kind("скала", 1.05, 0.0, 0.5, 0.40, 0.2, "635e5b")
-static var SCREE := _kind("осыпь", 0.80, 0.28, 0.95, 1.0, 0.5, "7d746a")
-static var GRASS := _kind("степь", 0.90, 0.05, 0.8, 0.85, 0.35, "9d9550")
-static var SNOW := _kind("снег", 0.66, 0.15, 1.0, 0.70, 0.8, "f3f6fa")
-static var PEBBLES := _kind("сухое русло", 0.88, 0.22, 0.85, 0.95, 0.6, "b3a58c")
-static var DIRT_ROAD := _kind("грунтовка", 1.0, 0.0, 0.62, 0.50, 0.8, "a37a50")
-static var TARMAC := _kind("асфальт", 1.18, 0.0, 0.42, 0.33, 0.0, "4a4a4d")
+# name, grip, soft, peak, roll, dust, colour, after rain (see Surface.rained), water film
+# Wet against dry after measured tyres: asphalt 0.6 / 0.85, earth road 0.55 / 0.68, gravel hardly changes.
+# Wet sand packs and carries, clay turns into grease.
+static var SAND_FIRM := _kind("плотный песок", 1.0, 0.0, 1.0, 1.0, 1.0, "dcb47a", Vector4(1.05, 0.35, 0.0, 0.9), 0.0)
+static var GRAVEL := _kind("гравий", 0.92, 0.08, 0.75, 0.75, 0.7, "9c8768", Vector4(0.90, 1.0, 0.0, 1.05), 0.1)
+static var CLAY := _kind("сухая глина", 1.05, 0.0, 0.5, 0.42, 0.55, "d9c8a6", Vector4(0.48, 1.0, 0.16, 1.6), 0.7)
+static var SALT := _kind("соль", 0.88, 0.0, 0.5, 0.45, 0.4, "f1ede4", Vector4(0.60, 1.0, 0.05, 1.3), 0.7)
+static var REDROCK := _kind("красный камень", 1.08, 0.0, 0.5, 0.40, 0.35, "b0603a", Vector4(0.76, 1.0, 0.0, 1.0), 0.3)
+static var REDSOIL := _kind("красный грунт", 0.95, 0.10, 0.75, 0.72, 0.9, "c07a4c", Vector4(0.70, 1.0, 0.10, 1.25), 0.3)
+static var ROCK := _kind("скала", 1.05, 0.0, 0.5, 0.40, 0.2, "635e5b", Vector4(0.74, 1.0, 0.0, 1.0), 0.3)
+static var SCREE := _kind("осыпь", 0.80, 0.28, 0.95, 1.0, 0.5, "7d746a", Vector4(0.92, 1.0, 0.0, 1.0), 0.0)
+static var GRASS := _kind("степь", 0.90, 0.05, 0.8, 0.85, 0.35, "9d9550", Vector4(0.66, 1.0, 0.08, 1.15), 0.3)
+static var SNOW := _kind("снег", 0.66, 0.15, 1.0, 0.70, 0.8, "f3f6fa", Vector4(0.88, 1.0, 0.10, 1.2), 0.1)
+static var PEBBLES := _kind("сухое русло", 0.88, 0.22, 0.85, 0.95, 0.6, "b3a58c", Vector4(0.88, 1.0, 0.0, 1.05), 0.0)
+static var DIRT_ROAD := _kind("грунтовка", 1.0, 0.0, 0.62, 0.50, 0.8, "a37a50", Vector4(0.76, 1.0, 0.05, 1.3), 0.4)
+static var TARMAC := _kind("асфальт", 1.18, 0.0, 0.42, 0.33, 0.0, "4a4a4d", Vector4(0.72, 1.0, 0.0, 1.0), 1.0)
 
 
-static func _kind(n: String, grip: float, soft_: float, peak: float, roll: float, dust: float, c: String) -> Surface:
+static func _kind(n: String, grip: float, soft_: float, peak: float, roll: float, dust: float, c: String, rained: Vector4, film: float) -> Surface:
 	var s := Surface.new()
 	s.name = n
 	s.grip = grip
@@ -72,6 +75,8 @@ static func _kind(n: String, grip: float, soft_: float, peak: float, roll: float
 	s.roll = roll
 	s.dust = dust
 	s.color = Color(c).srgb_to_linear()
+	s.rained = rained
+	s.film = film
 	s.rock = 1.0 if n in ["скала", "красный камень"] else 0.0
 	s.snow = 1.0 if n == "снег" else 0.0
 	return s
@@ -450,6 +455,8 @@ static func _mix(out: Surface, s: Surface, w: float) -> void:
 	out.peak = lerpf(out.peak, s.peak, w)
 	out.roll = lerpf(out.roll, s.roll, w)
 	out.dust = lerpf(out.dust, s.dust, w)
+	out.rained = out.rained.lerp(s.rained, w)
+	out.film = lerpf(out.film, s.film, w)
 	out.color = out.color.lerp(s.color, w)
 	out.ripple *= 1.0 - w
 	out.crack *= 1.0 - w
@@ -468,6 +475,41 @@ func softness(x: float, z: float) -> float:
 
 func surface(x: float, z: float, h: float, up: float, out: Surface) -> void:
 	surface_of(x, z, h, up, regions(x, z), roads(x, z), out, true)
+	if wet > 0.0:
+		out.pool = puddle(x, z, up, out)
+		out.soak(wet)
+
+
+## Standing water: exactly where sand.gdshader draws it, from the same noise.
+func puddle(x: float, z: float, up: float, s: Surface) -> float:
+	var hard := clampf(1.0 - s.ripple * 1.2, 0.0, 1.0) * smoothstep(0.03, 0.008, 1.0 - up) * wet
+	if hard <= 0.0:
+		return 0.0
+	var wide := 0.55 * _stain(x * 7.0 / 64.0, z * 7.0 / 64.0) + 0.45 * _stain(x / 64.0, z / 64.0)
+	return 0.0 if wide < 0.55 else hard * smoothstep(0.60, 0.66, wide + 0.10 * (_stain(x / 8.0, z / 8.0) - 0.5))
+
+
+## The large stains on the ground. The shader and the wheels read the same picture, 512 x 512, seamless.
+static func stains() -> Image:
+	if _stains == null:
+		_stains = stain_noise().get_seamless_image(512, 512)
+	return _stains
+
+
+static func stain_noise() -> FastNoiseLite:
+	var n := FastNoiseLite.new()
+	n.frequency = 0.02
+	return n
+
+
+static func _stain(u: float, v: float) -> float:
+	var img := stains()
+	var x := fposmod(u, 1.0) * 512.0 - 0.5
+	var y := fposmod(v, 1.0) * 512.0 - 0.5
+	var i := floori(x)
+	var j := floori(y)
+	return lerpf(lerpf(img.get_pixel(i & 511, j & 511).r, img.get_pixel((i + 1) & 511, j & 511).r, x - i),
+			lerpf(img.get_pixel(i & 511, (j + 1) & 511).r, img.get_pixel((i + 1) & 511, (j + 1) & 511).r, x - i), y - j)
 
 
 ## with_roads = false leaves the road itself to the shader, which draws it sharper.
@@ -540,6 +582,9 @@ static func _become(out: Surface, s: Surface) -> void:
 	out.peak = s.peak
 	out.roll = s.roll
 	out.dust = s.dust
+	out.rained = s.rained
+	out.film = s.film
+	out.pool = 0.0
 	out.color = s.color
 	out.ripple = s.ripple
 	out.crack = s.crack
