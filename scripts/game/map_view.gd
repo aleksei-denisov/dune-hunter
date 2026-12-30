@@ -16,6 +16,7 @@ var ink := 1.0                # thickness of everything drawn on it
 class Trip extends RefCounted:
 	var way := PackedVector2Array()
 	var goal := Vector2.INF
+	var marks: Array[PackedVector2Array] = []      # drawn with the pencil, world m
 	var metres := 0.0
 
 	func note(at: Vector2) -> void:
@@ -29,6 +30,25 @@ class Trip extends RefCounted:
 			way.append(at)
 		if way.size() > 6000:
 			way = way.slice(2000)
+
+	## The rubber takes away what lies within r metres. True = there was something.
+	func rub(at: Vector2, r: float) -> bool:
+		var found := false
+		var left: Array[PackedVector2Array] = []
+		for line in marks:
+			var piece := PackedVector2Array()
+			for p in line:
+				if p.distance_to(at) < r:
+					found = true
+					if piece.size() > 1:
+						left.append(piece)
+					piece = PackedVector2Array()
+				else:
+					piece.append(p)
+			if piece.size() > 1:
+				left.append(piece)
+		marks = left
+		return found
 
 	func has_goal() -> bool:
 		return goal != Vector2.INF
@@ -102,6 +122,15 @@ func track(color: Color, width: float) -> void:
 	line.append(at_screen(here()))
 	if line.size() > 1:
 		draw_polyline(line, color, width, true)
+
+
+func marks(color: Color, width: float) -> void:
+	for m in trip.marks:
+		var line := PackedVector2Array()
+		for p in m:
+			line.append(at_screen(p))
+		if line.size() > 1:
+			draw_polyline(line, color, width, true)
 
 
 func here() -> Vector2:

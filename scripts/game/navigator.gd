@@ -1,7 +1,7 @@
 class_name Navigator
 extends SubViewport
-## The screen of the navigator: heading up, zooming out with speed. The picture is used on
-## the device in the cabin and, round, in the corner of the outside cameras.
+## The screen of the navigator: heading up, zooming out with speed. The picture is shown
+## on the device in the cabin.
 
 const SIZE := Vector2i(480, 360)
 
@@ -19,6 +19,7 @@ class Face extends MapView:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.05, 0.09, 0.16))
 		net()
 		track(Color(1.0, 0.45, 0.15, 0.75), 3.0)
+		marks(Color(0.45, 0.80, 1.0, 0.9), 4.0)
 		var font := ThemeDB.fallback_font
 		if trip.has_goal():
 			var g := at_screen(trip.goal)

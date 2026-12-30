@@ -73,12 +73,100 @@ func _init() -> void:
 	_bake("slot", 30, 12, func(x: float, y: float) -> Array:
 		var d := _box(x, y, 30, 12, 6.0)
 		return [-minf(-d, 3.0) * 1.3, Color("1f3431"), 0.1, _in(d)])
+	_things()
 	_bake("screw", 18, 18, func(x: float, y: float) -> Array:
 		var p := Vector2(x - 9.0, y - 9.0)
 		var cut := absf(p.rotated(0.5).x)
 		var h := sqrt(maxf(100.0 - p.length_squared(), 0.0)) * 0.6 - (1.6 if cut < 1.0 else 0.0)
 		return [h, STEEL.darkened(0.12) if cut > 1.0 else Color("38342f"), 0.7, _in(p.length() - 7.6)])
 	quit()
+
+
+## What lies on the map and beside it.
+func _things() -> void:
+	var streak := FastNoiseLite.new()
+	streak.frequency = 0.5
+	# the head of a map pin, glass
+	_bake("pin", 20, 20, func(x: float, y: float) -> Array:
+		var r := Vector2(x - 10.0, y - 10.0).length()
+		return [sqrt(maxf(82.0 - r * r, 0.0)) * 0.8, RED, 1.3, _in(r - 8.4)])
+	# a round tin with a raised rim, dark felt inside
+	_bake("tin", 84, 84, func(x: float, y: float) -> Array:
+		var r := Vector2(x - 42.0, y - 42.0).length()
+		if r > 32.0:
+			return [2.6 * sqrt(maxf(1.0 - pow((r - 36.5) / 4.6, 2.0), 0.0)), Color("c2a25a") * (1.0 + 0.05 * streak.get_noise_2d(r * 4.0, atan2(y - 42.0, x - 42.0) * 3.0)), 0.8, _in(r - 41.0)]
+		return [-4.0 + 0.35 * _grit.get_noise_2d(x * 1.6, y * 1.6), Color("241d1a"), 0.05, 1.0])
+	# the case of a compass: brass ring, bone dial under it
+	_bake("compass", 104, 104, func(x: float, y: float) -> Array:
+		var r := Vector2(x - 52.0, y - 52.0).length()
+		if r > 41.0:
+			var knurl := 0.5 * absf(sin(atan2(y - 52.0, x - 52.0) * 60.0)) if r > 47.0 else 0.0
+			return [3.0 * sqrt(maxf(1.0 - pow((r - 45.8) / 5.2, 2.0), 0.0)) + knurl, Color("b8944c"), 0.8, _in(r - 50.5)]
+		return [0.03 * _grit.get_noise_2d(x, y), BONE.darkened(0.30 * exp(-(41.0 - r) / 3.0)), 0.05, 1.0])
+	# a magnifying glass, the lens itself stays open
+	_bake("loupe", 192, 340, func(x: float, y: float) -> Array:
+		var r := Vector2(x - 96.0, y - 96.0).length()
+		var ring := absf(r - 88.0) - 6.0
+		var neck := _box(x - 89.0, y - 182.0, 14, 34, 3.0)
+		var grip := _box(x - 82.0 - 2.5 * sin((y - 214.0) / 120.0 * PI), y - 212.0, 28.0 + 5.0 * sin((y - 214.0) / 120.0 * PI), 124, 9.0)
+		if grip < 0.0:
+			var across := (x - 96.0) / 17.0
+			return [9.0 * sqrt(maxf(1.0 - across * across, 0.02)) + minf(-grip, 3.0) * 0.8, Color("2a1c15") * (1.0 + 0.35 * streak.get_noise_2d(x * 1.4, y * 0.10)), 0.9, _in(grip)]
+		if neck < 0.0:
+			return [5.0 * sqrt(maxf(1.0 - pow((x - 96.0) / 7.2, 2.0), 0.0)) + (0.7 * absf(sin(y * 0.8)) if y > 200.0 else 0.0), STEEL, 0.8, _in(neck)]
+		return [4.0 * sqrt(maxf(1.0 - pow((r - 88.0) / 6.2, 2.0), 0.0)), STEEL * (1.0 + 0.05 * streak.get_noise_2d(r * 5.0, 0.0)), 0.9, _in(ring)])
+	# a red and blue pencil, six sides, sharpened at the top, a rubber at the end
+	_bake("pencil", 16, 190, func(x: float, y: float) -> Array:
+		var u := (x - 8.0) / 5.6
+		var half := 1.0 if y > 27.0 else maxf((y - 1.0) / 26.0, 0.0)
+		var flat := 2.8 if absf(u) < 0.5 else 2.8 - (absf(u) - 0.5) * 4.6
+		var edge := 27.0 + 2.2 * cos(u * PI * 2.0)
+		var d := absf(u) * 5.6 - 5.6 * half
+		if y < 9.0:
+			return [2.0 * half, Color("2468a8"), 0.3, _in(d)]
+		if y < edge:
+			return [flat * half, Color("d9b383") * (1.0 + 0.12 * streak.get_noise_2d(x * 3.0, y * 0.3)), 0.1, _in(d)]
+		if y > 176.0:
+			return [4.0 * sqrt(maxf(1.0 - u * u, 0.0)), Color("c98a80"), 0.02, _in(maxf(d, y - 188.0))]
+		if y > 164.0:
+			return [3.6 * sqrt(maxf(1.0 - u * u, 0.0)) + 0.5 * absf(sin(y * 1.1)), Color("b8944c"), 0.8, _in(d)]
+		return [flat, Color("2b5f93"), 0.7, _in(d)])
+	# a little buggy of painted tin, seen from above, nose up
+	_bake("buggy_top", 38, 52, func(x: float, y: float) -> Array:
+		var cx := absf(x - 19.0)
+		var h := -1.0
+		var c := Color("1b1816")
+		var d := 9.0
+		for w: Rect2 in [Rect2(11.2, 5, 6.0, 11), Rect2(10.6, 33, 7.4, 13)]:       # tyres
+			var q := _box(cx - w.position.x, y - w.position.y, w.size.x, w.size.y, 1.8)
+			if q < 0.0:
+				h = minf(-q, 1.8) + 0.35 * absf(sin(y * 1.9))
+			d = minf(d, q)
+		for axle: float in [10.5, 39.5]:
+			var q := maxf(absf(y - axle) - 0.8, cx - 12.0)
+			if q < 0.0 and h < 0.5:
+				h = 1.0
+				c = STEEL
+			d = minf(d, q)
+		var wide := lerpf(3.0, 7.6, smoothstep(2.0, 20.0, y)) if y < 34.0 else 6.4
+		var body := maxf(cx - wide, maxf(2.0 - y, y - 48.0))
+		if body < 0.0:
+			h = 2.0 + minf(-body, 1.6)
+			c = RED.lightened(0.05)
+			if y > 38.0:                                       # engine
+				c = Color("8d8f8c")
+				h += 0.8 * absf(sin(y * 1.3))
+			if cx < 5.0 and y > 20.0 and y < 35.0:
+				c = Color("2a2320")
+				h = 1.4
+				if Vector2(x - 16.6, y - 28.5).length() < 2.6:       # the driver's helmet
+					c = BONE
+					h = 3.0 + sqrt(maxf(6.8 - Vector2(x - 16.6, y - 28.5).length_squared(), 0.0))
+			if absf(y - 20.0) < 0.9 or absf(y - 35.5) < 0.9 or (cx > 5.2 and cx < 6.8 and y > 19.0 and y < 36.0):
+				c = RED.lightened(0.18)
+				h = 5.0
+		d = minf(d, body)
+		return [h, c, 0.6, _in(d)])
 
 
 static func _in(d: float) -> float:

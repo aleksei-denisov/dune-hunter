@@ -210,6 +210,8 @@ func _run() -> void:
 		click.position = spot + main.paper.sheet.position
 		main.paper._gui_input(click)
 	check(main.trip.goal.distance_to(there) < 1.0, "a click sets the goal")
+	await _things(main)
+	main.trip.goal = there
 	await tap(KEY_L)
 	check(not main.paper.visible and main.signs._beam.visible, "a light marks it in the world")
 	await tap(KEY_L)
@@ -226,3 +228,71 @@ func _run() -> void:
 	DirAccess.remove_absolute(file)
 	print("FAILURES: %d" % failures)
 	quit(1 if failures > 0 else 0)
+
+
+func _mouse(paper: BigMap, at: Vector2, button := 0, down := false) -> void:
+	var e: InputEventMouse
+	if button == 0:
+		e = InputEventMouseMotion.new()
+		e.relative = at - paper._at
+	else:
+		e = InputEventMouseButton.new()
+		e.button_index = button
+		e.pressed = down
+	e.position = at
+	paper._gui_input(e)
+
+
+## Takes a thing at a and lets it go at b.
+func _bring(paper: BigMap, a: Vector2, b: Vector2) -> void:
+	_mouse(paper, a, MOUSE_BUTTON_LEFT, true)
+	_mouse(paper, a.lerp(b, 0.5))
+	_mouse(paper, b)
+	_mouse(paper, b, MOUSE_BUTTON_LEFT, false)
+
+
+## The things lying on the paper map and beside it.
+func _things(main: Node) -> void:
+	var paper: BigMap = main.paper
+	var trip: MapView.Trip = main.trip
+	await wait(40)
+	var s: Vector2 = paper.sheet.size
+	var spot := paper.sheet.position + s * Vector2(0.3, 0.3)
+	var beside := Vector2(paper.size.x - 20.0, paper.size.y * 0.5 - 70.0)
+	_bring(paper, paper._home("tin"), spot)
+	check(trip.goal.distance_to(paper.sheet.at_world(spot - paper.sheet.position)) < 1.0, "a pin from the tin sets the goal")
+	_bring(paper, paper._goal_place() + Vector2(8, -22), beside)
+	check(not trip.has_goal(), "pulled out and dropped beside the map the goal is gone")
+	_bring(paper, spot, spot + Vector2(120, 60))
+	check(paper.sheet.middle.distance_to(paper.sheet.here()) > 500.0 and not trip.has_goal(), "dragging moves the paper and sets no goal")
+	_bring(paper, paper._home("compass"), paper._home("compass"))
+	await wait(120)
+	check(paper.sheet.middle.distance_to(paper.sheet.here()) < 1.0, "the compass brings the map back")
+	var was := paper._loupe_at
+	_bring(paper, was, spot)
+	await wait(3)
+	check(paper._loupe_at.distance_to(spot) < 1.0 and paper._glass.middle.distance_to(paper.sheet.at_world(spot - paper.sheet.position)) < 1.0, "the glass shows what lies under it")
+	_bring(paper, spot, was)
+	_mouse(paper, paper._home("pencil"), MOUSE_BUTTON_LEFT, true)
+	_mouse(paper, paper._home("pencil"), MOUSE_BUTTON_LEFT, false)
+	_mouse(paper, spot, MOUSE_BUTTON_LEFT, true)
+	for i in 30:
+		_mouse(paper, spot + Vector2(i * 6, 0))
+	_mouse(paper, spot + Vector2(174, 0), MOUSE_BUTTON_LEFT, false)
+	check(trip.marks.size() == 1 and trip.marks[0].size() > 20 and not trip.has_goal(), "the pencil draws")
+	_mouse(paper, spot + Vector2(90, 0), MOUSE_BUTTON_RIGHT, true)
+	_mouse(paper, spot + Vector2(90, 0), MOUSE_BUTTON_RIGHT, false)
+	check(trip.marks.size() == 2, "its other end rubs out a gap")
+	_mouse(paper, beside, MOUSE_BUTTON_LEFT, true)
+	_mouse(paper, beside, MOUSE_BUTTON_LEFT, false)
+	check(paper._hand == "" and paper.visible, "and it is laid back")
+	trip.marks.clear()
+	var stood: Vector2 = paper.sheet.here()
+	_bring(paper, paper._buggy_place(), beside)
+	check(paper.visible and paper.sheet.here() == stood, "the buggy dropped beside the map stays where it was")
+	var goes := paper.sheet.at_world(spot - paper.sheet.position)
+	_bring(paper, paper._buggy_place(), spot)
+	await wait(5)
+	check(not paper.visible and paper.sheet.here().distance_to(goes) < 400.0, "put down on the map it drives on from there")
+	await tap(KEY_L)
+	await wait(5)

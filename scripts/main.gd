@@ -159,7 +159,8 @@ func _carry(at: Vector2) -> void:
 	if at == Vector2.INF:
 		return
 	paper.toggle()
-	trip.goal = Vector2.INF
+	if trip.has_goal() and trip.goal.distance_to(at) < 300.0:
+		trip.goal = Vector2.INF
 	_spawn(at.x, at.y)
 
 

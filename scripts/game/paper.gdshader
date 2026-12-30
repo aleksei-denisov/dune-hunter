@@ -3,6 +3,7 @@ render_mode blend_mul;
 // A used paper map: fibres, the light on its folds, brown worn edges.
 
 uniform vec2 size = vec2(1200.0, 650.0);
+uniform float open = 1.0;             // 0 folded .. 1 flat
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float noise(vec2 p) {
@@ -26,5 +27,8 @@ void fragment() {
 	c *= fold(p.y - size.y * 0.5 + wave, noise(p * 0.3));
 	float edge = min(min(p.x, size.x - p.x), min(p.y, size.y - p.y)) + (noise(p * 0.06) - 0.5) * 26.0;
 	c *= mix(vec3(0.52, 0.37, 0.22), vec3(1.0), smoothstep(-6.0, 38.0, edge));
+	// while it unfolds every other panel is turned away from the lamp
+	float side = mod(floor(UV.x * 4.0), 2.0) * 2.0 - 1.0;
+	c *= 1.0 - (1.0 - open) * (0.32 - 0.30 * side) - (1.0 - open) * 0.25 * abs(fract(UV.x * 4.0) - 0.5);
 	COLOR = vec4(c, 1.0);
 }
