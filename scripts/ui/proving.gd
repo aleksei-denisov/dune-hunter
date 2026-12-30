@@ -40,6 +40,7 @@ func open(view: BuggyView, before: BuggyParams) -> void:
 	_view = view
 	_game = view.sim
 	_dust = view.dust
+	view.on_show = true
 	if _hubs.is_empty():
 		_copy_shape()
 	show()
@@ -54,6 +55,7 @@ func close(camera: Camera3D) -> void:
 	hide()
 	_wire(_game)
 	_view.dust = _dust
+	_view.on_show = false
 	now = null
 	was = null
 
@@ -161,6 +163,7 @@ func frame(dt: float, camera: Camera3D, shift: Vector2) -> void:
 	var near := 0.1
 	var high := 2.0 * near * tan(deg_to_rad(19.0))
 	var size := get_viewport().get_visible_rect().size
+	_light.exposure_multiplier = lerpf(1.7, 0.66, clampf(Look.day.get_luminance() * 1.6, 0.0, 1.0))      # it stands in the full sun here
 	camera.attributes = _light
 	camera.set_frustum(high, Vector2(-shift.x * 0.5 * high * size.x / size.y, -shift.y * 0.5 * high), near, 7000.0)
 

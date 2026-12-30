@@ -18,14 +18,19 @@ var navigator: Navigator
 var paper: BigMap
 var pointer := Shop.Pointer.new()
 var signs: WorldHud
+var weather := Weather.new()
 var proving: Proving
 var goggles := ColorRect.new()
+var glass: Lens                    # what sticks to them
+var _dry_glass: Shader
+var _wet_glass := Shader.new()     # the same with drops, needs a copy of the screen
 var picture: Look
 var _kept := ConfigFile.new()       # what the player chose about the picture
 var _eye := CameraAttributesPractical.new()
 var camera: Camera3D
 var garage: Garage
 var setups_file := "user://setups.json"
+var picture_file := "user://picture.cfg"
 var wheel := SteeringWheel.new()
 var _road: RoadDriver
 var cam_mode := 0
@@ -43,11 +48,13 @@ var _look := Vector2.ZERO     # rad, the player looks around in the cabin: right
 var _dragging := false
 var _level := Quaternion.IDENTITY   # the head keeps level a moment longer than the car
 var _was_inside := false
+var _seen_from := Vector3.ZERO      # the camera one frame ago
 # self-check: DH_SHOT=file.png DH_TIME=8 DH_CAM=0 DH_AT=x,z drives by itself and saves a picture
 var _shot := OS.get_environment("DH_SHOT")
 # DH_REGION=0..5 starts in that country, DH_ROAD=kind,region on the nearest road there (1 dirt, 2 asphalt; region -1 = any; a third
 # number starts that many metres before the end of the road), DH_MAP=1 unfolds the paper map, DH_GOAL=x,z sets a goal (m from the start)
 # DH_LOOK=right,up (rad) turns the head in the cabin, DH_DUST=0..1 starts dirty
+# DH_HOUR=0..24, DH_WEATHER=0..4 (see Look.WEATHER)
 # DH_GARAGE=tab,test opens the setup screen, DH_SET=key:value,... changes something there
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
 var _time := 0.0
@@ -65,13 +72,18 @@ func _ready() -> void:
 	garage = Garage.new(sim, store)
 	garage.done.connect(_toggle_garage)
 	garage.look_wanted.connect(_use_picture)
+	garage.sky_wanted.connect(_use_sky)
 	picture = Look.new()
 	if not _auto:
-		_kept.load("user://picture.cfg")
+		_kept.load(picture_file)
 	picture.mode = int(OS.get_environment("DH_PIC")) if _auto else int(_kept.get_value("picture", "mode", 0))
 	picture.fixed = _auto and OS.get_environment("DH_PACE") == ""
+	picture.hour = float(OS.get_environment("DH_HOUR")) if OS.get_environment("DH_HOUR") != "" else float(_kept.get_value("sky", "hour", Look.AFTERNOON))
+	picture.weather = int(OS.get_environment("DH_WEATHER")) if _auto else int(_kept.get_value("sky", "weather", 0))
+	Look.lamps = int(_kept.get_value("sky", "lamps", 0))
 	add_child(picture)
 	garage.picture = picture
+	add_child(weather)
 	terrain = Terrain.new(field)
 	add_child(terrain)
 	relief = Relief.new(field)
@@ -98,8 +110,11 @@ func _ready() -> void:
 	goggles.set_anchors_preset(Control.PRESET_FULL_RECT)
 	goggles.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var lens := ShaderMaterial.new()
-	lens.shader = load("res://scripts/game/goggles.gdshader")
-	lens.set_shader_parameter("grain", view.grain)
+	_dry_glass = load("res://scripts/game/goggles.gdshader")
+	_wet_glass.code = _dry_glass.code.replace("shader_type canvas_item;", "shader_type canvas_item;\n#define RAIN")
+	lens.shader = _dry_glass
+	glass = Lens.new(view.grain)
+	add_child(glass)
 	goggles.material = lens
 	goggles.hide()
 	layer.add_child(goggles)
@@ -269,6 +284,8 @@ func _rebase(dx: float, dz: float) -> void:
 	terrain.rebase(dx, dz)
 	effects.rebase(dx, dz)
 	camera.position -= Vector3(dx, 0, dz)
+	_seen_from -= Vector3(dx, 0, dz)
+	weather.rebase(dx, dz)
 
 
 func _process(dt: float) -> void:
@@ -277,6 +294,7 @@ func _process(dt: float) -> void:
 	if garage.visible:
 		proving.frame(dt, camera, Vector2(Garage.PANEL / garage.size.x, (Garage.LOW - Garage.HEAD) / garage.size.y))
 		sound.update(proving.now.sim, dt)
+		_air(dt, proving.now.sim.vel)
 		terrain.update(sim.world_x(), sim.world_z())
 		picture.pace(dt)
 		await _picture(dt)
@@ -288,6 +306,7 @@ func _process(dt: float) -> void:
 	_bend_grass(dt)
 	sound.update(sim, dt)
 	_camera(dt)
+	_air(dt, sim.vel)
 	hud.clean = cam_mode == 2
 	hud.busy = paper.visible
 	get_viewport().disable_3d = paper.visible        # nothing to draw behind the map
@@ -308,13 +327,39 @@ func _process(dt: float) -> void:
 	await _picture(dt)
 
 
+## Rain, dust and fog around the camera. vel = of the buggy, for a frame in which the camera jumped.
+func _air(dt: float, vel: Vector3) -> void:
+	var went := (camera.position - _seen_from) / maxf(dt, 0.001)
+	_seen_from = camera.position
+	weather.live(dt, camera.position, went if went.length() < 90.0 else vel, view.beam())
+
+
+## The time of day, the weather, the lamps: see Look.
+func _use_sky(hour: float, kind: int, lamps: int) -> void:
+	Look.lamps = lamps
+	if hour != picture.hour or kind != picture.weather:
+		picture.set_sky(hour, kind)
+	if not _auto:
+		_kept.set_value("sky", "hour", hour)
+		_kept.set_value("sky", "weather", kind)
+		_kept.set_value("sky", "lamps", lamps)
+		_kept.save(picture_file)
+
+
+func _next_lamps() -> void:
+	# the key means the light, not the setting: what burns goes out, what is dark goes on
+	_use_sky(picture.hour, picture.weather, 2 if Look.lamps_on() else 1)
+	garage.refresh()
+	hud.say("Фары включены" if Look.lamps_on() else "Фары выключены")
+
+
 func _use_picture(kind: int) -> void:
 	picture.use(kind)
 	garage.refresh()
 	hud.say("Картинка: " + Look.NAMES[kind].to_lower())
 	if not _auto:
 		_kept.set_value("picture", "mode", kind)
-		_kept.save("user://picture.cfg")
+		_kept.save(picture_file)
 
 
 ## For the self-check: counts frames and saves the picture.
@@ -403,10 +448,8 @@ func _from_inside(dt: float) -> void:
 	_shake = move_toward(_shake, 0.0, dt * 0.5)
 	camera.fov = lerpf(69.0, 76.0, smoothstep(5.0, 38.0, sim.speed()))
 	var lens := goggles.material as ShaderMaterial
-	lens.set_shader_parameter("dust", d.goggles)
-	lens.set_shader_parameter("clods", d.clods)
-	lens.set_shader_parameter("corners", d.corners)
-	lens.set_shader_parameter("smear", d.smear)
+	lens.shader = _wet_glass if Look.rain > 0.0 else _dry_glass
+	lens.set_shader_parameter("film", d.goggles)
 	lens.set_shader_parameter("slip", d.slip())
 	# what touches the goggles is too near for the eye to be sharp
 	d.muted = sound.muted
@@ -418,13 +461,17 @@ func _from_inside(dt: float) -> void:
 	if d.wiping > 0.40 and d.wiping < 0.74:
 		var half := Driver.LENS * tan(deg_to_rad(camera.fov) * 0.5) * goggles.size.x / maxf(goggles.size.y, 1.0)
 		front = 0.5 + 0.5 * (d.rub().x + 0.022) / half
-	lens.set_shader_parameter("wiped", front)
 	lens.set_shader_parameter("aspect", goggles.size.x / maxf(goggles.size.y, 1.0))
+	lens.set_shader_parameter("rain", Look.rain)
+	lens.set_shader_parameter("seconds", fmod(_time, 600.0))
+	lens.set_shader_parameter("light", Vector3(Look.day.r, Look.day.g, Look.day.b))
 	var c := view.dust_color()
 	lens.set_shader_parameter("dust_color", Vector3(c.r, c.g, c.b))
-	var to_sun := Look.TO_SUN
+	glass.update(dt, d.goggles, d.clods, front, d.quick, c, Look.rain)
+	lens.set_shader_parameter("dirt", glass.picture())
+	var to_sun := Look.to_sun
 	var facing := -camera.basis.z.dot(to_sun)
-	lens.set_shader_parameter("glare", smoothstep(0.3, 0.95, facing))
+	lens.set_shader_parameter("glare", smoothstep(0.3, 0.95, facing) * Look.glare)
 	if facing > 0.1:
 		lens.set_shader_parameter("sun", camera.unproject_position(camera.position + to_sun * 100.0) / goggles.size)
 
@@ -536,6 +583,7 @@ func _keys(event: InputEvent) -> void:
 			KEY_N: _next_region()
 			KEY_L: _toggle_map()
 			KEY_P: _use_picture(1 - picture.mode)
+			KEY_O: _next_lamps()
 			KEY_ESCAPE:
 				if garage.visible:
 					_toggle_garage()

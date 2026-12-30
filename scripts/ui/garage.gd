@@ -117,6 +117,8 @@ var _ask := 0.0               # s until the figures are worked out again
 var _drag := false
 var _busy := false
 var _dirty := 0.0
+var _hour := -1.0             # the time chosen on the sky dial, not shown yet
+var _hour_wait := 0.0
 
 
 ## Range of every slider: key -> [min, max].
@@ -164,7 +166,7 @@ func _ready() -> void:
 	column.add_theme_constant_override("separation", 8)
 	left.add_child(column)
 	_top(column)
-	_pages = Shop.Selector.new(["Подвеска", "Двигатель", "Трансмиссия", "Руль и шины"], 48.0)
+	_pages = Shop.Selector.new(["Подвеска", "Двигатель", "Привод", "Руль", "Погода"], 48.0)
 	_pages.above = true
 	_pages.letters = 19
 	_pages.chosen.connect(func(i: int): _tabs.current_tab = i)
@@ -182,6 +184,7 @@ func _ready() -> void:
 	_choice(wheel, "Руль", {true: "Реализм", false: "С помощником"}, func(): return sim.p.real_steering, func(v): sim.p.real_steering = v,
 			"Реализм: руль крутится как угодно на любой скорости и сам контррулит в заносе. С помощником: игра не даёт повернуть сильнее, чем держат шины.")
 	_table(wheel, STEERING)
+	_outside(_page("Погода"))
 	_heading(wheel, "Картинка")
 	var kinds := Shop.Selector.new(Look.NAMES)
 	kinds.chosen.connect(func(i: int):
@@ -369,6 +372,7 @@ func _right() -> void:
 
 signal done
 signal look_wanted(kind: int)
+signal sky_wanted(hour: float, weather: int, lamps: int)
 
 
 func _run_test(kind: String) -> void:
@@ -577,6 +581,44 @@ func _choice(parent: Control, text: String, options: Dictionary, read: Callable,
 		set_to.call(i))
 	box.add_child(ball)
 	_refresh.append(func(): ball.pick(options.keys().find(read.call())))
+
+
+## A choice that has nothing to do with the buggy: no run is started for it.
+func _switch(parent: Control, text: String, names: Array, read: Callable, write: Callable, hint: String) -> void:
+	var box := _line(parent, "", hint, func(way: float): write.call(posmod(int(read.call()) + int(signf(way)), names.size())))
+	var l := Label.new()
+	l.text = text
+	box.add_child(l)
+	var ball := Shop.Selector.new(names)
+	ball.chosen.connect(func(i: int):
+		_clicks.hit(1)
+		write.call(i))
+	box.add_child(ball)
+	_refresh.append(func(): ball.pick(int(read.call())))
+
+
+## Time of day, weather, lamps. The proving ground on the right stands in the same weather.
+func _outside(page: Control) -> void:
+	var tell := func(hour: float, kind: int, lamps: int):
+		sky_wanted.emit(hour, kind, lamps)
+		refresh()
+	_heading(page, "Время суток")
+	var dial := SkyDial.new()
+	var box := _line(page, "", "Тяни солнце по небу. Стрелки двигают его на полчаса.", func(way: float): dial.push(way))
+	box.add_child(dial)
+	dial.moved.connect(func(at: float):
+		_clicks.hit(0)
+		_hour = at
+		if _hour_wait <= 0.0:
+			_hour_wait = 0.12)
+	_refresh.append(func():
+		if picture and _hour < 0.0:
+			dial.show_it(picture.hour, picture.weather))
+	_heading(page, "Погода")
+	_switch(page, "Небо и ветер", Look.WEATHER, func(): return picture.weather if picture else 0, func(i): tell.call(picture.hour, i, Look.lamps),
+			"Дождь мочит землю: пыли меньше, грязь липнет сильнее. В тумане и в бурю видно недалеко. На сцепление погода пока не влияет.")
+	_switch(page, "Фары", Look.LAMPS, func(): return Look.lamps, func(i): tell.call(picture.hour, picture.weather, i),
+			"Сами: загораются в темноте, в дождь, туман и бурю. На ходу их переключает клавиша O.")
 
 
 func _transmission(page: Control) -> void:
@@ -825,6 +867,13 @@ func measuring() -> bool:
 
 
 func _process(dt: float) -> void:
+	# a new sky is some work for the graphics chip: while the sun is dragged, a few times a second
+	if _hour_wait > 0.0:
+		_hour_wait -= dt
+		if _hour_wait <= 0.0 and _hour >= 0.0:
+			var at := _hour
+			_hour = -1.0
+			sky_wanted.emit(at, picture.weather, Look.lamps)
 	if _dirty > 0.0:
 		_dirty -= dt
 		if _dirty <= 0.0:

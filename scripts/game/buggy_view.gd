@@ -27,6 +27,10 @@ var _shell := Node3D.new()    # frame, engine, seats
 var driver: Driver
 var grain: Texture2D
 var gauges: Gauges
+var clods: Clods
+var on_show := false                   # on the proving ground of the setup: it stays as clean as it is
+var _beams: Array[Light3D] = []        # headlights, light bar, tail light, glow of the instruments
+var _burn := 0.0                       # 0 .. 1, the lamps take a moment
 var _flag := Node3D.new()
 var _lever := Node3D.new()           # shifter
 var _cutters: Array[Node3D] = []     # cutting brakes
@@ -61,7 +65,7 @@ func _init(car: BuggySim) -> void:
 	tex.noise = n
 	grain = tex
 	_mat.set_shader_parameter("grain", tex)
-	_mat.set_shader_parameter("to_sun", Look.TO_SUN)
+	_mat.set_shader_parameter("to_sun", Look.to_sun)
 	var hide := NoiseTexture2D.new()          # leather: small cells with furrows between them
 	hide.width = 256
 	hide.height = 256
@@ -83,6 +87,9 @@ func _init(car: BuggySim) -> void:
 	_cockpit()
 	_motor()
 	_person()
+	clods = Clods.new(sim, _shell, _y0(), range(4).map(func(i): return sim.hub_local(i)), grain)
+	_shell.add_child(clods)
+	clods.throw_on(dust, _dust_color.darkened(0.3))
 	for i in 4:
 		_wheel(i)
 	snap()
@@ -219,7 +226,7 @@ func _lamps(k: Parts, nose: float, tail: float) -> void:
 		k.use(BLACK, 0.5, 0.3)
 		k.lathe([Vector2(0.10, 0.0), Vector2(0.10, 0.03), Vector2(0.05, 0.075), Vector2(-0.01, 0.092), Vector2(-0.02, 0.092), Vector2(-0.02, 0.082)], Transform3D(Basis(Vector3.RIGHT, PI / 2), at), 22)
 		k.rod(at + Vector3(0, -0.08, 0.03), at + Vector3(0.04 * s, -0.10, 0.10), 0.012, 8)
-		k.use(Color("dfe6ea"), 0.08, 0.6, -0.6)
+		k.use(Color("dfe6ea"), 0.08, 0.6, -0.6, 1.0)
 		k.lathe([Vector2(-0.018, 0.083), Vector2(-0.030, 0.055), Vector2(-0.034, 0.0)], Transform3D(Basis(Vector3.RIGHT, PI / 2), at), 22, true)
 	# light bar on the roof
 	k.use(BLACK, 0.4, 0.4)
@@ -228,7 +235,7 @@ func _lamps(k: Parts, nose: float, tail: float) -> void:
 		k.box(Vector3(0.62, 0.05, 0.004), Vector3(0, 1.215, -0.105 + i * 0.008), 0.001)
 	for s: float in [-1.0, 1.0]:
 		k.box(Vector3(0.012, 0.09, 0.05), Vector3(0.34 * s, 1.195, -0.13), 0.003)
-	k.use(Color("e4ecef"), 0.08, 0.7, -0.6)
+	k.use(Color("e4ecef"), 0.08, 0.7, -0.6, 0.7)
 	for i in 10:
 		k.box(Vector3(0.054, 0.048, 0.008), Vector3(-0.27 + i * 0.06, 1.215, -0.171), 0.006)
 	var rear := Parts.new()
@@ -240,6 +247,63 @@ func _lamps(k: Parts, nose: float, tail: float) -> void:
 		rear.lathe([Vector2(0.008, 0.044), Vector2(0.020, 0.038), Vector2(0.024, 0.0)], Transform3D(Basis(Vector3.RIGHT, PI / 2), at), 16, true)
 	var n := rear.node(_shell, _brake_mat)
 	n.position.y = _y0()
+	# the light itself: two lamps close together throw one beam, the bar on the roof lights the sides
+	var far := _spot(Vector3(0, _y0() + 0.66, nose + 0.10), -0.040, 120.0, 21.0, Color(1.0, 0.93, 0.80))
+	far.shadow_enabled = true
+	far.shadow_bias = 0.06
+	far.spot_angle_attenuation = 0.55
+	var wide := _spot(Vector3(0, _y0() + 1.15, nose + 0.05), -0.20, 42.0, 58.0, Color(0.93, 0.96, 1.0))
+	wide.spot_angle_attenuation = 0.8
+	var red := OmniLight3D.new()
+	red.light_color = Color(1.0, 0.10, 0.04)
+	red.omni_range = 5.0
+	red.position = Vector3(0, _y0() + 0.50, tail + 0.30)
+	var glow := OmniLight3D.new()
+	glow.light_color = Color(1.0, 0.72, 0.42)
+	glow.omni_range = 1.1
+	glow.position = Vector3(-0.05, _y0() + 0.62, -0.52)
+	for l in [red, glow]:
+		l.light_specular = 0.2
+		_shell.add_child(l)
+		_beams.append(l)
+	for l in _beams:
+		l.hide()
+
+
+func _spot(at: Vector3, down: float, reach: float, angle: float, color: Color) -> SpotLight3D:
+	var l := SpotLight3D.new()
+	l.position = at
+	l.rotation.x = down
+	l.spot_range = reach
+	l.spot_angle = angle
+	l.spot_attenuation = 0.9
+	l.light_color = color
+	l.light_specular = 0.6
+	_shell.add_child(l)
+	_beams.append(l)
+	return l
+
+
+## Every frame: the lamps go on and off, and the dash glows with them.
+func _light_up(dt: float) -> void:
+	var on := Look.lamps_on()
+	_burn = move_toward(_burn, 1.0 if on else 0.0, dt * 5.0)
+	var stop := sim.brake > 0.05
+	_beams[0].light_energy = 150.0 * _burn
+	_beams[1].light_energy = 11.0 * _burn
+	_beams[2].light_energy = (0.30 if stop else 0.035) * _burn
+	_beams[3].light_energy = 0.09 * _burn * (1.0 - Look.level)
+	for l in _beams:
+		l.visible = l.light_energy > 0.001
+	_mat.set_shader_parameter("lit", Vector3(7.0, 6.5, 5.6) * _burn)
+	_mat.set_shader_parameter("to_sun", Look.to_sun)
+	_brake_mat.set_shader_parameter("lit", Vector3(6.0, 0.5, 0.25) if stop else Vector3(0.25, 0.01, 0.005).lerp(Vector3(1.8, 0.08, 0.03), _burn))
+
+
+## [where the headlights are, which way they shine, how bright 0 .. 1], for rain and dust.
+func beam() -> Array:
+	var at := _beams[0].global_transform
+	return [at.origin, -at.basis.z, _burn]
 
 
 func _numbers(root: Node3D) -> void:
@@ -304,8 +368,11 @@ func _cockpit() -> void:
 		var at: Vector3 = Gauges.AT[i]
 		var r: float = Gauges.R[i]
 		var xf := Transform3D(Basis(Vector3.RIGHT, PI / 2 - 0.25), at)
-		k.use(BLACK, 0.35, 0.3)
-		k.lathe([Vector2(-0.010, r * 1.10), Vector2(0.016, r * 1.10), Vector2(0.020, r * 1.05), Vector2(0.018, r * 0.97), Vector2(0.006, r * 0.95)], xf, 32)
+		var ring := k if i != 2 else Parts.new()
+		ring.use(BLACK, 0.35, 0.3)
+		ring.lathe([Vector2(-0.010, r * 1.10), Vector2(0.016, r * 1.10), Vector2(0.020, r * 1.05), Vector2(0.018, r * 0.97), Vector2(0.006, r * 0.95)], xf, 32)
+		if i == 2:
+			gauges.turbo_case = ring.node(root, _mat)
 	# switches
 	for i in 4:
 		var x := 0.215 + i * 0.030
@@ -723,6 +790,7 @@ func remember() -> void:
 
 
 func rebase(dx: float, dz: float) -> void:
+	clods.rebase(dx, dz)
 	_prev_pos -= Vector3(dx, 0, dz)
 
 
@@ -738,7 +806,6 @@ func draw(f: float) -> void:
 	for c in _cutters:
 		c.rotation.x = 0.35 * sim.handbrake
 	driver.pose(l)
-	_brake_mat.set_shader_parameter("lit", Vector3(6.0, 0.5, 0.25) if sim.brake > 0.05 else Vector3(0.25, 0.01, 0.005))
 	var y0 := _y0()
 	var drive := y0 + 0.22
 	for i in 4:
@@ -785,7 +852,14 @@ func live(dt: float) -> void:
 	var shake := 0.0012 * clampf(1.6 - sim.rpm / 3500.0, 0.25, 1.0)
 	_engine.position = Vector3(sin(_turn * 7.1), cos(_turn * 9.3), 0) * shake
 	_engine.rotation.z = -sim.throttle * 0.012
+	_light_up(dt)
+	if on_show:
+		_paint_dust()
+		driver.live(dt, 0.0)
+		gauges.live(dt)
+		return
 	var up := 0.0
+	var thrown := 0.0
 	var seen := Color(0, 0, 0)
 	var touching := 0
 	for i in 4:
@@ -794,7 +868,9 @@ func live(dt: float) -> void:
 		var s := sim.surfaces[i]
 		touching += 1
 		seen += s.color
+		thrown += s.dust * clampf(absf(sim.slip_speed[i]) / 7.0 + sim.speed() / 40.0, 0.0, 1.2) * 0.25
 		up += s.dust * clampf(sim.speed() / 22.0 + absf(sim.slip_speed[i]) / 12.0, 0.0, 1.6) * 0.25
+	up = up * (1.0 - 0.6 * Look.wet) + 0.9 * Look.storm
 	if touching > 0:
 		seen = seen / touching
 		if up > 0.05:
@@ -805,8 +881,19 @@ func live(dt: float) -> void:
 			dust = move_toward(dust, minf(dust, 0.30), dt * 0.012)
 	if sim.landing > 2.0:
 		dust = minf(dust + sim.landing * 0.001, 1.0)
+	_paint_dust()
+	# lumps stick while the wheels dig slowly, more so when it is wet, and speed takes them off again
+	clods.sim = sim
+	var fast := smoothstep(4.0, 16.0, sim.speed())
+	clods.throw_on(thrown * (1.0 - 0.92 * fast) * (0.045 + 0.09 * Look.wet) * dt, _dust_color.darkened(0.30 + 0.30 * Look.wet))
+	var jolt := minf(sim.landing * 0.035, 0.4) if sim.landing > 2.0 else (0.04 if sim.bottomed > 1.5 else 0.0)
+	clods.shake_off(0.11 * smoothstep(8.0, 30.0, sim.speed()) * dt + jolt, global_transform * _shell.transform)
+	clods.live(dt)
+	driver.live(dt, up + minf(sim.landing * 0.2, 2.0))
+	gauges.live(dt)
+
+
+func _paint_dust() -> void:
 	for m in [_mat, _brake_mat]:
 		m.set_shader_parameter("dust", dust)
 		m.set_shader_parameter("dust_color", Vector3(_dust_color.r, _dust_color.g, _dust_color.b))
-	driver.live(dt, up + minf(sim.landing * 0.2, 2.0))
-	gauges.live(dt)

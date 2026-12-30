@@ -51,6 +51,8 @@ func _run() -> void:
 	var file := ProjectSettings.globalize_path("user://test_game_setups.json")
 	DirAccess.remove_absolute(file)
 	main.setups_file = "user://test_game_setups.json"     # leave the player's own setup alone
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://test_picture.cfg"))
+	main.picture_file = "user://test_picture.cfg"
 	root.add_child(main)
 	var guard := 0
 	while main.terrain.ready_ratio() < 1.0 and guard < 60000:
@@ -151,7 +153,25 @@ func _run() -> void:
 	man.goggles = 0.8
 	await tap(KEY_F)
 	await create_timer(1.2).timeout
-	check(man.goggles < 0.3, "F wipes the goggles")
+	check(man.goggles < 0.6, "F wipes the goggles, the first time it mostly smears")
+	# time of day, weather and lamps, chosen in the setup
+	check(not Look.lamps_on(), "no lamps in the afternoon")
+	await tap(KEY_TAB)
+	main.garage._pages.chosen.emit(4)
+	main.garage.sky_wanted.emit(0.0, 0, 0)
+	await wait(10)
+	check(Look.lamps_on() and Look.level < 0.05 and Look.to_sun.y > 0.0, "at midnight the moon shines and the lamps burn by themselves")
+	main.garage.sky_wanted.emit(12.0, 2, 0)
+	await wait(10)
+	check(Look.rain > 0.5 and Look.wet > 0.5 and main.weather._drops.visible, "it rains")
+	main.garage.sky_wanted.emit(Look.AFTERNOON, 0, 0)
+	await tap(KEY_TAB)
+	check(not main.garage.visible and not main.weather._drops.visible and absf(Look.day.r - 1.0) < 0.1, "and the afternoon is as it was")
+	await tap(KEY_O)
+	check(Look.lamps_on(), "O switches the lamps on")
+	await tap(KEY_O)
+	check(not Look.lamps_on(), "and off")
+	Look.lamps = 0
 	await tap(KEY_C)
 	check(main.cam_mode == 0, "and C leads outside again")
 	# far drive: the origin has to move along, nothing may jump

@@ -1,7 +1,9 @@
 class_name Gauges
 extends Node3D
 ## Working instruments: speed, revs, boost, oil pressure, the gear and the lamps of the
-## three differential locks. The faces are drawn once into a picture, the needles are moved.
+## three differential locks. The faces are drawn into a picture, the needles are moved.
+## The scales belong to this very buggy: the revs end a little above its limiter, the speed a
+## little above what it can reach, and without a turbo there is no boost gauge at all.
 
 const AT: Array[Vector3] = [Vector3(-0.275, 0.515, -0.690), Vector3(-0.135, 0.515, -0.690), Vector3(0.000, 0.525, -0.692), Vector3(0.082, 0.525, -0.692)]
 const R: Array[float] = [0.062, 0.062, 0.036, 0.036]
@@ -12,25 +14,28 @@ const GEARS := "RN123456"
 
 var sim: BuggySim
 var black_paint: Material      # the paint shader of the buggy
+var turbo_case: Node3D         # the ring around the boost gauge
 var _dials: Array[ShaderMaterial] = []      # four and the gear
+var _nodes: Array[MeshInstance3D] = []
 var _shown: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var _face: Faces
+var _screen: ShaderMaterial    # of the navigator
 var _view: SubViewport
 var _lamps: Array[StandardMaterial3D] = []
 var _gear := -9
 var _drawn := false            # the picture of the faces is up to date
+var _look_again := 0.0         # s until the setup is compared with the scales
+var _setup := 0                # what the scales were made for
 
 
 ## The picture with all faces: four dials next to each other, then the gears.
 class Faces extends Control:
-	var redline := 6800.0
+	var scales := []          # per dial [last mark, step with a figure, step of the small marks, red from]
 
 	func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), Color("0c0d0f"))
-		_dial(0, "км/ч", 160, 40, 10, 999)
-		_dial(1, "x1000", 8, 1, 0.5, redline / 1000.0)
-		_dial(2, "турбо", 2, 1, 0.25, 1.5)
-		_dial(3, "масло", 8, 4, 1, 999)
+		for i in scales.size():
+			_dial(i, ["км/ч", "x1000", "турбо", "масло"][i], scales[i][0], scales[i][1], scales[i][2], scales[i][3])
 		for i in GEARS.length():
 			draw_string(Shop.bold(), Vector2(PIX * 4 + i * PIX * 0.5, PIX * 0.70), GEARS[i], HORIZONTAL_ALIGNMENT_CENTER, PIX * 0.5, 280, Color("ffb020"))
 
@@ -42,6 +47,8 @@ class Faces extends Control:
 		var tiny := i > 1
 		if red < top:
 			draw_arc(c, r * 0.89, lerpf(FROM, TO, red / top) - PI / 2, TO - PI / 2, 40, Color("e02a18"), r * 0.13)
+		var long := int(top) >= 100
+		var figure := "%.1f" if big < 1.0 else "%.0f"
 		var v := 0.0
 		while v <= top + 0.001:
 			var a := lerpf(FROM, TO, v / top) - PI / 2
@@ -51,8 +58,8 @@ class Faces extends Control:
 			if main or half or not tiny:
 				draw_line(c + d * r * 0.96, c + d * r * (0.76 if main else 0.84), Color("fbf7ea"), r * (0.050 if main else 0.026), true)
 			if main:
-				var px := int(r * (0.40 if tiny else (0.30 if i == 0 else 0.32)))
-				draw_string(font, c + d * r * (0.50 if i == 0 else 0.56) + Vector2(-r * 0.4, px * 0.36), str(int(v)), HORIZONTAL_ALIGNMENT_CENTER, r * 0.8, px, Color("fbf7ea"))
+				var px := int(r * (0.40 if tiny else (0.32 if not long else (0.30 if top / big < 4.5 else 0.25))) * (0.8 if big < 1.0 else 1.0))
+				draw_string(font, c + d * r * (0.53 if i == 0 else 0.56) + Vector2(-r * 0.4, px * 0.36), figure % v, HORIZONTAL_ALIGNMENT_CENTER, r * 0.8, px, Color("fbf7ea"))
 			v += small
 		draw_string(font, c + Vector2(-r * 0.7, r * (0.82 if tiny else 0.74)), name_, HORIZONTAL_ALIGNMENT_CENTER, r * 1.4, int(r * (0.27 if tiny else 0.20)), Color("cfc9b6"))
 
@@ -64,6 +71,7 @@ func _init(car: BuggySim) -> void:
 	_view.disable_3d = true
 	_view.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_face = Faces.new()
+	_face.scales = scales(sim.p)
 	_face.size = Vector2(PIX * 8, PIX)
 	_view.add_child(_face)
 	add_child(_view)
@@ -117,6 +125,7 @@ func mount(pic: Texture2D) -> void:
 	m.shader = load("res://scripts/game/screen.gdshader")
 	m.set_shader_parameter("pic", pic)
 	glass.material_override = m
+	_screen = m
 	glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	node.add_child(glass)
 
@@ -155,6 +164,7 @@ func _plane(cell: int, r: float, at: Transform3D, is_round: bool) -> void:
 	node.mesh = st.commit()
 	node.transform = at
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_nodes.append(node)
 	add_child(node)
 
 
@@ -175,7 +185,7 @@ func _keep() -> void:
 
 func live(dt: float) -> void:
 	var oil := clampf(sim.rpm / 6800.0, 0.0, 1.0) * 4.6 + 1.0 if sim.rpm > 300.0 else 0.0
-	var want: Array[float] = [absf(sim.vx) * 3.6 / 160.0, sim.rpm / 8000.0, sim.boost / 2.0, oil / 8.0]
+	var want: Array[float] = [absf(sim.vx) * 3.6 / _face.scales[0][0], sim.rpm / 1000.0 / _face.scales[1][0], sim.boost / _face.scales[2][0], oil / 8.0]
 	for i in 4:
 		_shown[i] = lerpf(_shown[i], clampf(want[i], 0.0, 1.03), 1.0 - exp(-dt * [9.0, 22.0, 14.0, 3.0][i]))
 		_dials[i].set_shader_parameter("turn", lerpf(FROM, TO, _shown[i]))
@@ -186,8 +196,46 @@ func live(dt: float) -> void:
 	if sim.gear != _gear:
 		_gear = sim.gear
 		_dials[4].set_shader_parameter("part", Vector4((4.0 + 0.5 * maxi(GEARS.find(sim.gear_label()), 0) + 0.05) / 8.0, 0.21, 0.4 / 8.0, 0.58))
-	if sim.p.redline != _face.redline:
-		_face.redline = sim.p.redline
+	if _screen:
+		_screen.set_shader_parameter("bright", lerpf(0.30, 1.15, Look.level))
+	for i in 5:
+		_dials[i].set_shader_parameter("light", (0.30 if i < 4 else 1.6) * lerpf(0.42, 1.0, Look.level))
+	_look_again -= dt
+	if _look_again <= 0.0:
+		_look_again = 0.25
+		_fit()
+
+
+## The setup has changed: other scales, and the boost gauge comes or goes.
+func _fit() -> void:
+	var p := sim.p
+	var turbo := p.boost_bar > 0.0
+	_nodes[2].visible = turbo
+	if turbo_case:
+		turbo_case.visible = turbo
+	var now := [p.max_power_hp, p.max_torque, p.torque_rpm, p.redline, p.boost_bar, p.boost_spool, p.gears, p.final_drive, p.mass, p.drivetrain, p.radius_rear].hash()
+	if now == _setup:
+		return
+	_setup = now
+	var want := scales(p)
+	if want != _face.scales:
+		_face.scales = want
 		_face.queue_redraw()
 		_view.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_drawn = false
+
+
+## Per dial: last mark, step with a figure, step of the small marks, where the red begins.
+static func scales(p: BuggyParams) -> Array:
+	var fast := Bench.top_speed(p) * 1.04
+	var step := 20.0 if fast <= 120.0 else (40.0 if fast <= 240.0 else 60.0)
+	var red := p.redline / 1000.0
+	var revs := ceilf(red + 0.6)
+	var by := 1.0
+	if revs > 9.0:
+		revs = ceilf(revs * 0.5) * 2.0
+		by = 2.0
+	var full := maxf(p.boost_bar, 0.05)
+	var bar := 0.5 if full <= 0.42 else (1.0 if full <= 0.85 else (2.0 if full <= 1.7 else 3.0))
+	return [[maxf(ceilf(fast / step) * step, 80.0), step, step * 0.25, 9999.0], [revs, by, by * 0.5, red],
+			[bar, 0.5 if bar <= 0.5 else 1.0, bar / 8.0, minf(full * 1.08, bar * 0.97)], [8.0, 4.0, 1.0, 999.0]]

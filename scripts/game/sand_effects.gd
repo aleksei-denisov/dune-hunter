@@ -131,7 +131,7 @@ func rebase(dx: float, dz: float) -> void:
 ## Dust knocked out from under a landing buggy. speed: m/s into the ground.
 func burst(speed: float) -> void:
 	var s := sim.surfaces[2]
-	if s.dust < 0.1:
+	if s.dust * (1.0 - 0.85 * Look.wet) < 0.1:
 		return
 	var pm := _burst.process_material as ParticleProcessMaterial
 	pm.initial_velocity_min = 0.8
@@ -144,11 +144,15 @@ func burst(speed: float) -> void:
 
 
 func update() -> void:
+	var lit := Color(1.25, 1.18, 1.08) * Look.day
+	for e: GPUParticles3D in _dust + [_burst]:
+		(e.draw_pass_1.surface_get_material(0) as StandardMaterial3D).albedo_color = Color(lit.r, lit.g, lit.b)
+	var dry := 1.0 - 0.85 * Look.wet
 	for i in 4:
 		var hub := sim.pos + sim.basis * sim.hub_local(i)
 		var on := sim.grounded(i)
 		var slip := absf(sim.slip_speed[i])
-		var spray := clampf(slip / 9.0 + sim.speed() / 55.0 + absf(sin(sim.alpha[i])) * sim.speed() / 25.0, 0.0, 1.0) * (0.45 + sim.soft[i]) * sim.surfaces[i].dust
+		var spray := clampf(slip / 9.0 + sim.speed() / 55.0 + absf(sin(sim.alpha[i])) * sim.speed() / 25.0, 0.0, 1.0) * (0.45 + sim.soft[i]) * sim.surfaces[i].dust * dry
 		var e := _dust[i]
 		e.emitting = on and spray > 0.05
 		e.amount_ratio = clampf(spray, 0.0, 1.0)

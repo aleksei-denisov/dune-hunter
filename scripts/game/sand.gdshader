@@ -15,6 +15,7 @@ uniform sampler2D t_soil : repeat_enable, filter_linear_mipmap_anisotropic;     
 uniform sampler2D c_soil : repeat_enable, filter_linear_mipmap_anisotropic;       // their colour
 uniform sampler2D t_mud : repeat_enable, filter_linear_mipmap_anisotropic;        // 8 m of dried mud
 uniform sampler2D t_rock : repeat_enable, filter_linear_mipmap;
+global uniform float wetness;      // 1 = it has rained
 
 varying vec3 place;
 varying float snow_v;
@@ -170,10 +171,24 @@ void fragment() {
 		ao = mix(1.0, ao, bare);
 	}
 
+	float gloss = 0.2;
+	if (wetness > 0.0) {
+		// wet ground is darker and shines a little, water stands in the flat hollows of hard ground
+		float damp = wetness * (0.70 + 0.45 * big) * (1.0 - 0.9 * smoothstep(0.5, 0.75, col.b));
+		col *= mix(vec3(1.0), vec3(0.50, 0.47, 0.45), clamp(damp, 0.0, 1.0));
+		rough = mix(rough, 0.58, clamp(damp, 0.0, 1.0));
+		float hard = clamp(1.0 - sand * 1.2 + step(0.5, kinds.x) * band(lat.x, 4.2, 0.2), 0.0, 1.0);
+		float pool = smoothstep(0.60, 0.66, 0.55 * mid + 0.45 * big + 0.10 * (fine - 0.5)) * smoothstep(0.03, 0.008, steep) * hard * wetness;
+		col *= 1.0 - 0.45 * pool;
+		rough = mix(rough, 0.06, pool);
+		bumpy = normalize(mix(bumpy, n, pool * 0.97));
+		gloss = mix(0.32, 0.5, pool);
+	}
+
 	NORMAL = normalize((VIEW_MATRIX * vec4(bumpy, 0.0)).xyz);
 	ALBEDO = clamp(col, 0.0, 1.0);
 	ROUGHNESS = rough;
-	SPECULAR = 0.2;
+	SPECULAR = gloss;
 	AO = ao;
 	AO_LIGHT_AFFECT = 0.25;
 }

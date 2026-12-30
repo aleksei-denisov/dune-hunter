@@ -58,10 +58,73 @@ func _go() -> void:
 	man.wipe()
 	for i in 90:
 		man.live(1.0 / 60.0, 0.0)
-	check(man.goggles < 0.1 and man.clods < 0.1 and man.smear > 0.2, "wiping cleans it and leaves streaks")
+	check(man.goggles > 0.25 and man.goggles < 0.6, "one wipe mostly smears it (%.2f left)" % man.goggles)
+	for k in 4:
+		man.wipe()
+		for i in 90:
+			man.live(1.0 / 60.0, 0.0)
+	check(man.goggles < 0.08 and man.clods < 0.08, "after five it is clear (%.2f)" % man.goggles)
+	# slowly digging wheels throw lumps, at speed the air is full of fine dust
+	var slow := _dirt(man, sim, 2.0)
+	var fast := _dirt(man, sim, 25.0)
+	check(slow.y > fast.y * 2.0 and fast.x > slow.x, "lumps %.2f at 7 km/h and %.2f at 90, dust %.2f and %.2f" % [slow.y, fast.y, slow.x, fast.x])
+	_lumps(sim, view)
+	_scales()
 	_winding(man, sim, view)
 	_pace()
 	quit(1 if bad > 0 else 0)
+
+
+## Half a minute in the same dust at this speed: [film, lumps].
+func _dirt(man: Driver, sim: BuggySim, speed: float) -> Vector2:
+	man.goggles = 0.0
+	man.clods = 0.0
+	sim.vel = Vector3(0, 0, -speed)
+	for i in 30 * 60:
+		man.live(1.0 / 60.0, 1.0)
+	sim.vel = Vector3.ZERO
+	return Vector2(man.goggles, man.clods)
+
+
+## Earth sticks to the buggy and comes off again, and what comes off lands and is gone.
+func _lumps(sim: BuggySim, view: BuggyView) -> void:
+	var c := view.clods
+	c.throw_on(0.8, Color(0.4, 0.3, 0.2))
+	var full := c.held
+	sim.vel = Vector3(0, 0, -25.0)
+	for i in 20:
+		c.shake_off(0.05, view.transform)
+		c.live(1.0 / 60.0)
+	var flying := c._fly.size()
+	sim.vel = Vector3.ZERO
+	for i in 180:
+		c.live(1.0 / 60.0)
+	check(full > 80 and c.held < full * 0.6 and flying > 10 and c._fly.is_empty(), "lumps stick (%d), come off at speed (%d left) and fall (%d flew)" % [full, c.held, flying])
+
+
+## The scales of the instruments follow the setup.
+func _scales() -> void:
+	var p := BuggyParams.load_json("res://data/vehicles/buggy.json")
+	var bad_ones := []
+	for red: float in [4500.0, 6800.0, 8000.0, 10000.0]:
+		for final: float in [2.5, 5.6, 8.0]:
+			p.redline = red
+			p.final_drive = final
+			var s := Gauges.scales(p)
+			var top := Bench.top_speed(p)
+			if s[1][0] * 1000.0 < red + 500.0 or s[1][0] * 1000.0 > red + 2600.0 or s[0][0] < top or s[0][0] > maxf(top * 1.04 + 60.0, 80.0) or fmod(s[0][0], s[0][1]) > 0.01:
+				bad_ones.append([red, final, top, s])
+	check(bad_ones.is_empty(), "the scales end a little above the limiter and the top speed %s" % [bad_ones])
+	p.boost_bar = 0.0
+	var g := Gauges.new(BuggySim.new(p, Ground.new()))
+	g.turbo_case = Node3D.new()
+	g._fit()
+	var without := g._nodes[2].visible or g.turbo_case.visible
+	p.boost_bar = 1.2
+	g._fit()
+	check(not without and g._nodes[2].visible and g._face.scales[2][0] == 2.0, "the boost gauge is there only with a turbo")
+	g.turbo_case.free()
+	g.free()
 
 
 ## Lock to lock and back: one hand always holds, a hand on the rim goes with it, and neither

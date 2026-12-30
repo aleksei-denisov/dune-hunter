@@ -4,6 +4,7 @@ render_mode blend_mix, depth_draw_never, shadows_disabled;
 // print of the tread across. Shadows of the ground still fall on it.
 //   COLOR   colour, a = how deep (rubber on hard ground is black and flat)
 
+global uniform float wetness;
 varying vec3 side;
 varying vec3 fore;
 varying vec3 up_n;
@@ -30,6 +31,7 @@ void fragment() {
 	float step_ = (smoothstep(0.35, 0.5, lug) - smoothstep(0.6, 0.75, lug)) * bed * (1.0 - far);
 	vec3 n = normalize(up_n + side * tilt + fore * step_ * 0.35 * sign(fract(along + a * 0.6) - 0.5));
 	ALBEDO = COLOR.rgb * (rubber > 0.5 ? 1.0 : mix(1.25, 0.78 + 0.22 * lug, bed));
+	ALBEDO *= 1.0 - 0.5 * wetness;
 	ALPHA = COLOR.a * mix(1.0 - smoothstep(0.80, 1.0, a), 1.0 - smoothstep(0.6, 0.75, a), rubber);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 	ROUGHNESS = 0.95;

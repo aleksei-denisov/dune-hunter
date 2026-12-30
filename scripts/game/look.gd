@@ -1,6 +1,7 @@
 class_name Look
 extends Node3D
-## Sun, sky, haze and the way the picture is finished. There are two kinds of picture,
+## Sun, moon, sky, weather and the way the picture is finished. The time of day and the weather
+## are set in one place, `set_sky`, and everything that is lit by hand reads `day`. There are two kinds of picture,
 ## quality and speed, and in both the resolution gives way by itself when the graphics chip
 ## cannot keep up, so the ride stays smooth.
 
@@ -21,7 +22,38 @@ var _wait := 0.0              # s until the new resolution has settled
 var _patience := 3.0          # s before a finer picture is tried
 var _tried := false           # this one is a try
 
-const TO_SUN := Vector3(0.8066, 0.4067, 0.4289)     # 24 degrees high
+const TO_SUN := Vector3(0.8066, 0.4067, 0.4289)     # 24 degrees high, ten past four
+const AFTERNOON := 16.0 + 1.0 / 6.0                # h
+const NOON := Vector3(0.3124, 0.8829, -0.3505)     # where the sun stands at twelve
+const WEST := Vector3(0.7466, 0.0, 0.6652)         # and at six in the evening
+const WEATHER := ["Ясно", "Облака", "Дождь", "Туман", "Буря"]
+const LAMPS := ["Сами", "Горят", "Выключены"]
+# clouds, grey veil over the sky, its colour, share of the sun that comes through, haze, haze close by, rain, storm, wet ground
+const SKIES := [
+	{"cover": 0.0, "veil": 0.0, "tone": Color(0.55, 0.60, 0.68), "sun": 1.0, "haze": 0.00012, "near": 0.0006, "rain": 0.0, "storm": 0.0, "wet": 0.0},
+	{"cover": 0.75, "veil": 0.25, "tone": Color(0.50, 0.55, 0.62), "sun": 0.62, "haze": 0.00016, "near": 0.0006, "rain": 0.0, "storm": 0.0, "wet": 0.0},
+	{"cover": 1.0, "veil": 0.93, "tone": Color(0.50, 0.56, 0.63), "sun": 0.10, "haze": 0.0011, "near": 0.0016, "rain": 1.0, "storm": 0.0, "wet": 1.0},
+	{"cover": 0.4, "veil": 0.97, "tone": Color(0.86, 0.90, 0.94), "sun": 0.10, "haze": 0.0130, "near": 0.0060, "rain": 0.0, "storm": 0.0, "wet": 0.35},
+	{"cover": 0.3, "veil": 0.97, "tone": Color(0.82, 0.54, 0.30), "sun": 0.16, "haze": 0.0105, "near": 0.0060, "rain": 0.0, "storm": 1.0, "wet": 0.0},
+]
+# height of the sun in degrees, its colour, its strength
+const SUNLIGHT := [[-3.0, Color(1.0, 0.30, 0.10), 0.0], [0.5, Color(1.0, 0.42, 0.18), 0.55], [6.0, Color(1.0, 0.67, 0.43), 1.9], [14.0, Color(1.0, 0.75, 0.53), 3.3],
+	[24.0, Color(1.0, 0.84, 0.66), 4.2], [62.0, Color(1.0, 0.94, 0.84), 2.9]]
+
+var hour := AFTERNOON
+var weather := 0
+static var lamps := 0              # 0 they light up by themselves, 1 on, 2 off
+# for everything that works out its own light
+static var to_sun := TO_SUN        # towards the sun, at night towards the moon
+static var day := Color.WHITE      # light on a thing outside, white on a clear afternoon
+static var level := 1.0            # 0 night .. 1 day
+static var glare := 1.0            # how much the sun blinds
+static var rain := 0.0
+static var storm := 0.0
+static var wet := 0.0
+static var fog := 0.0
+var _sky_mat: ShaderMaterial
+var _mood: Dictionary = SKIES[0]
 
 
 func _ready() -> void:
@@ -41,10 +73,10 @@ func _ready() -> void:
 	add_child(sun)
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = load("res://scripts/game/sky.gdshader")
-	sky_mat.set_shader_parameter("sun", sun.basis.z)
+	_sky_mat = sky_mat
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
-	sky.process_mode = Sky.PROCESS_MODE_QUALITY       # it does not change, so this is done once
+	sky.process_mode = Sky.PROCESS_MODE_QUALITY       # it changes only in the menu, so this is done once
 	var env := Environment.new()
 	_env = env
 	_sun = sun
@@ -85,6 +117,7 @@ func _ready() -> void:
 	view.size_changed.connect(_fit)
 	RenderingServer.viewport_set_measure_render_time(view.get_viewport_rid(), true)
 	use(mode)
+	set_sky(hour, weather)
 
 
 ## 0 quality, 1 speed.
@@ -98,12 +131,99 @@ func use(kind: int) -> void:
 		return
 	_env.ssao_enabled = fine
 	_env.volumetric_fog_enabled = fine
-	_env.fog_density = 0.00012 if fine else 0.00020          # the haze that the volume gave
+	_haze()
 	_sun.directional_shadow_max_distance = 180.0 if fine else 110.0
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if fine else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	_sun.directional_shadow_split_1 = 0.07 if fine else 0.14
 	RenderingServer.directional_shadow_atlas_set_size(4096 if fine else 2048, true)
 	_fit()
+
+
+
+## The hour of the day (0 .. 24) and one of WEATHER.
+func set_sky(at: float, kind: int) -> void:
+	hour = fposmod(at, 24.0)
+	weather = clampi(kind, 0, SKIES.size() - 1)
+	_mood = SKIES[weather]
+	var turn := (hour - 12.0) / 24.0 * TAU
+	var sun := (NOON * cos(turn) + WEST * sin(turn)).normalized()
+	var moon := (NOON * cos(turn + PI + 0.45) + WEST * sin(turn + PI + 0.45)).normalized()
+	var high := rad_to_deg(asin(sun.y))
+	var beam := _sunlight(high)
+	var strength: float = beam[1] * _mood.sun
+	level = smoothstep(-9.0, 16.0, high)
+	var moonlight: float = 0.24 * smoothstep(-0.02, 0.30, moon.y) * (1.0 - smoothstep(-6.0, -3.0, high))
+	var by_moon := high < -3.0
+	to_sun = moon if by_moon else sun
+	rain = _mood.rain
+	storm = _mood.storm
+	wet = _mood.wet
+	fog = 1.0 if weather == 3 else 0.0
+	glare = clampf(strength / 4.2, 0.0, 1.0)
+	# what is lit by hand: the share of the sky and the share of the sun
+	var open := Color(1, 1, 1).lerp(_mood.tone, _mood.veil) * level * 0.42
+	var direct: Color = beam[0] / Color(1.0, 0.84, 0.66) * strength / 4.2 * 0.58
+	day = open + direct + Color(0.55, 0.70, 1.0) * (0.045 + moonlight * sqrt(_mood.sun) * 0.55)
+	var dusk := exp(-pow((high + 1.0) / 7.0, 2.0))          # the sky glows while the sun sets
+	day += Color(0.30, 0.23, 0.24) * dusk * (1.0 - 0.5 * _mood.veil)
+	day.a = 1.0
+	RenderingServer.global_shader_parameter_set("wetness", wet)
+	if _env == null:
+		return
+	_sun.basis = Basis.looking_at(-to_sun, Vector3.UP if absf(to_sun.y) < 0.99 else Vector3.RIGHT)
+	_sun.light_color = Color(0.66, 0.79, 1.0) if by_moon else beam[0]
+	_sun.light_energy = moonlight * sqrt(_mood.sun) if by_moon else strength
+	_sun.visible = _sun.light_energy > 0.002
+	_sun.light_angular_distance = 0.53
+	var warm := smoothstep(-6.0, 24.0, high)
+	var cloud: Color = beam[0].lerp(Color(1.0, 0.72, 0.46), smoothstep(4.0, 24.0, high) * (1.0 - smoothstep(24.0, 50.0, high))) * 1.15 * (0.25 + 0.75 * warm) * level
+	cloud += Color(0.5, 0.65, 1.0) * 0.10 * moonlight / 0.24
+	_sky_mat.set_shader_parameter("sun", sun)
+	_sky_mat.set_shader_parameter("moon", moon)
+	_sky_mat.set_shader_parameter("lit", Vector3(cloud.r, cloud.g, cloud.b))
+	_sky_mat.set_shader_parameter("level", level)
+	_sky_mat.set_shader_parameter("night", 1.0 - smoothstep(-13.0, -2.0, high))
+	_sky_mat.set_shader_parameter("dusk", dusk)
+	_sky_mat.set_shader_parameter("cover", _mood.cover)
+	_sky_mat.set_shader_parameter("veil", _mood.veil)
+	var tone: Color = _mood.tone.lerp(_mood.tone * beam[0], 0.6 * (1.0 - smoothstep(0.0, 20.0, high)) * smoothstep(-9.0, 0.0, high)) * level + Color(0.55, 0.70, 1.0) * 0.022 * _mood.tone
+	_sky_mat.set_shader_parameter("tone", Vector3(tone.r, tone.g, tone.b))
+	var far: Color = Color(0.60, 0.60, 0.64).lerp(_mood.tone, _mood.veil) * level + Color(0.55, 0.70, 1.0) * 0.020 * _mood.tone
+	far.a = 1.0
+	_env.fog_light_color = far
+	_env.fog_sun_scatter = 0.12 * minf(_sun.light_energy / 4.2, 1.0)
+	_env.volumetric_fog_albedo = Color(0.95, 0.85, 0.72) if storm < 0.5 else Color(0.85, 0.58, 0.34)
+	_env.volumetric_fog_ambient_inject = 0.0 if weather < 2 else 0.6
+	_haze()
+
+
+## Strength and colour of the sun at this height in degrees.
+static func _sunlight(high: float) -> Array:
+	if high <= SUNLIGHT[0][0]:
+		return [SUNLIGHT[0][1], 0.0]
+	for i in range(1, SUNLIGHT.size()):
+		if high <= SUNLIGHT[i][0]:
+			var t: float = (high - SUNLIGHT[i - 1][0]) / (SUNLIGHT[i][0] - SUNLIGHT[i - 1][0])
+			return [SUNLIGHT[i - 1][1].lerp(SUNLIGHT[i][1], t), lerpf(SUNLIGHT[i - 1][2], SUNLIGHT[i][2], t)]
+	return [SUNLIGHT[-1][1], SUNLIGHT[-1][2]]
+
+
+func _haze() -> void:
+	if _env == null:
+		return
+	_env.fog_density = _mood.haze if mode == 0 else _mood.haze * 1.05 + 0.00008       # the haze that the volume gave
+	_env.volumetric_fog_density = _mood.near
+
+
+## Is it too dark to drive without lamps?
+static func lamps_on() -> bool:
+	return lamps == 1 or (lamps == 0 and (level < 0.62 or rain + storm + fog > 0.5))
+
+
+## "16:10"
+static func clock(at: float) -> String:
+	var m := roundi(at * 60.0) % 1440
+	return "%d:%02d" % [m / 60, m % 60]
 
 
 func _settle() -> void:

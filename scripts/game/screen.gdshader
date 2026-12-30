@@ -1,6 +1,7 @@
 shader_type spatial;
 // The screen of the navigator. Its picture is finer than the few pixels it gets in the cabin,
 // so every pixel takes the mean of what it covers: letters and roads stay whole.
+uniform float bright = 1.15;
 uniform sampler2D pic : source_color, filter_linear, repeat_disable;
 
 void fragment() {
@@ -14,5 +15,5 @@ void fragment() {
 	}
 	ALBEDO = vec3(0.02);
 	ROUGHNESS = 0.18;
-	EMISSION = c / 16.0 * 1.15;
+	EMISSION = c / 16.0 * bright;
 }

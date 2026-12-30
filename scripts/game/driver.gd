@@ -40,8 +40,7 @@ var sim: BuggySim
 var look := Vector2.ZERO          # rad, where the player turns the head: right, up
 var goggles := 0.0                # 0 clean .. 1 blind, dust on the lens
 var clods := 0.0                  # 0 .. 1, dirt that hit the lens in lumps
-var corners := 0.0                # what the glove never gets out of the corners
-var smear := 0.0                  # streaks after wiping, they fade
+var quick := 0.0                  # 0 digging slowly: lumps fly .. 1 at speed: fine dust
 var wiping := -1.0                # 0 .. 1 while the hand goes over the goggles
 var wheel: Node3D                 # steering wheel, y towards the driver
 var lever: Node3D                 # shifter, knob at KNOB
@@ -526,21 +525,21 @@ func live(dt: float, raised: float) -> void:
 	_press[2] = lerpf(_press[2], sim.throttle, 1.0 - exp(-dt * 22.0))
 	_foot = move_toward(_foot, 1.0 if sim.brake > 0.03 else 0.0, dt * 6.0)
 	_head_moves(dt)
-	goggles = minf(goggles + raised * dt * 0.020 * (1.0 - 0.6 * goggles), 1.0)
-	clods = minf(clods + maxf(raised - 0.7, 0.0) * dt * 0.022, 1.0)
+	# at speed the air is full of fine dust, slowly digging wheels throw grains and lumps
+	quick = smoothstep(4.0, 20.0, sim.speed())
+	goggles = minf(goggles + raised * dt * lerpf(0.022, 0.034, quick) * (1.0 - 0.6 * goggles), 1.0)
+	clods = minf(clods + maxf(raised - 0.35 - 0.9 * Look.storm, 0.0) * dt * lerpf(0.060, 0.014, quick) * (1.0 - 0.5 * clods), 1.0)
 	if sim.landing > 2.0:
 		clods = minf(clods + sim.landing * 0.010, 1.0)
-	smear = move_toward(smear, 0.0, dt / 30.0)
+	goggles = maxf(goggles - Look.rain * dt * 0.010, 0.0)
 	if wiping >= 0.0:
 		var before := wiping
 		wiping += dt / WIPE
 		if wiping >= 1.0:
 			wiping = -1.0
 		if before < 0.74 and (wiping >= 0.74 or wiping < 0.0):          # the glove is off the lens
-			corners = clampf(maxf(corners * 0.7, 0.55 * maxf(goggles, clods)), 0.0, 0.5)
-			smear = maxf(goggles, clods)
-			goggles *= 0.10
-			clods *= 0.08
+			goggles *= 0.62                    # the glove takes a part and smears the rest
+			clods *= 0.55
 	_wipe = smoothstep(0.0, 0.25, wiping) * (1.0 - smoothstep(0.73, 1.0, wiping)) if wiping >= 0.0 else 0.0
 	_wind(dt)
 
