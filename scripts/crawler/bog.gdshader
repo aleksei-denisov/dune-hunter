@@ -97,7 +97,7 @@ void fragment() {
 	if (kneaded > 0.01 && dist < 45.0) {
 		float q = 0.07;
 		float l0 = lumps(p);
-		slope += vec2(lumps(p + vec2(q, 0.0)) - l0, lumps(p + vec2(0.0, q)) - l0) / q * 0.055 * kneaded * (1.0 - smoothstep(20.0, 45.0, dist));
+		slope += vec2(lumps(p + vec2(q, 0.0)) - l0, lumps(p + vec2(0.0, q)) - l0) / q * 0.055 * kneaded * smoothstep(0.02, 0.45, abs(normalize((INV_VIEW_MATRIX * vec4(VERTEX, 0.0)).xyz).y)) * (1.0 - smoothstep(20.0, 45.0, dist));
 	}
 	vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
 
@@ -132,8 +132,8 @@ void fragment() {
 	col = mix(col, vec3(0.21, 0.125, 0.045) * (0.6 + 0.8 * tiny), fallen * bare * 0.85);
 	g = mix(g, (m.rg - 0.5) * 0.5 + (s.rg - 0.5) * 0.25, paste);
 	float rough = mix(0.96, 0.62, bare * 0.5 + paste * 0.35);
-	rough = mix(rough, mix(0.38, 0.52, kneaded), paste * smoothstep(0.35, 0.65, 0.6 * fine + 0.4 * mid + 0.25 * kneaded));
-	float gloss = mix(0.18, 0.42, paste);
+	rough = mix(rough, mix(0.38, 0.55, kneaded), paste * smoothstep(0.15, 0.95, 0.35 * fine + 0.65 * mid + 0.25 * kneaded));
+	float gloss = mix(0.18, 0.34, paste);
 	float ao = 1.0 - 0.35 * smoothstep(0.0, 0.35, w.r) * (1.0 - smoothstep(0.35, 0.7, wet * 0.2));
 
 	// rain
@@ -176,9 +176,9 @@ void fragment() {
 		vec2 rip = vec2(texture(grain, t).r - texture(grain, t + vec2(0.012, 0.0)).r, texture(grain, t).r - texture(grain, t + vec2(0.0, 0.012)).r);
 		vec3 broth = mix(vec3(0.060, 0.044, 0.028), vec3(0.030, 0.023, 0.016), smoothstep(0.03, 0.35, full));
 		col = mix(col, broth, cover * 0.92);
-		bumpy = normalize(mix(bumpy, vec3(rip.x * 0.35, 1.0, rip.y * 0.35), cover));
-		rough = mix(rough, 0.04, cover * cover * cover);
-		gloss = mix(gloss, 0.5, cover);
+		bumpy = normalize(mix(bumpy, vec3(rip.x * 0.10, 1.0, rip.y * 0.10), cover));
+		rough = mix(rough, mix(0.06, 0.24, paste), cover * cover * cover);
+		gloss = mix(gloss, mix(0.36, 0.20, paste), cover);        // slurry mirrors less than water
 		ao = mix(ao, 1.0, cover);
 	}
 

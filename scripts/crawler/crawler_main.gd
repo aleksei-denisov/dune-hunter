@@ -40,7 +40,7 @@ var _was_inside := false
 var _seen_from := Vector3.ZERO
 var _level := Quaternion.IDENTITY
 var _cable := MeshInstance3D.new()
-var _loop := MeshInstance3D.new()
+var _loop: MeshInstance3D
 var _step := 0
 var _time := 0.0
 var _frames := 0
@@ -48,7 +48,7 @@ var _worst := 0.0
 var _late := 0
 var _spent := 0.0                      # s of physics
 # self-check: DH_SHOT=file.png DH_TIME=8 drives by itself and saves a picture. DH_AT = point of the road,
-# DH_CAM 0 .. 2, DH_ORBIT=right,up,far, DH_LOOK=right,up, DH_MUD, DH_HOUR, DH_WEATHER, DH_OPEN=desk|sheet|help
+# DH_CAM 0 .. 2, DH_ORBIT=right,up,far, DH_LOOK=right,up, DH_MUD, DH_HOUR, DH_WEATHER, DH_OPEN=desk|sheet|help|wipe
 var _shot := OS.get_environment("DH_SHOT")
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
 var _pilot: CrawlerDriver
@@ -151,6 +151,9 @@ func _build(made: Array) -> void:
 			"desk": _toggle_desk()
 			"sheet": hud.want_sheet = true
 			"help": hud.help = true
+			"wipe": view.glass.running = true
+	if OS.get_environment("DH_NOSHADE") != "":
+		picture._sun.shadow_enabled = false
 	for n in OS.get_environment("DH_HIDE").split(",", false):       # what does it cost?
 		{"forest": forest, "ground": ground, "view": view, "logs": logs, "effects": effects}[n].hide()
 	view.live(0.001, 0.0, 0.0, 0.0)

@@ -13,7 +13,7 @@ var shown := 0.0              # 0 .. 1, the sheet comes up from below
 var want_sheet := false
 var _word := ""
 var _left := 0.0
-var _hint := 9.0
+var _hint := 9.0 if OS.get_environment("DH_SHOT") == "" else 0.0
 
 
 func _init() -> void:
@@ -58,7 +58,7 @@ func _tape(text: String, k: float, there: float) -> void:
 	var box := Rect2(size.x * 0.5 - wide * 0.5 - 26 * k, size.y - 74 * k, wide + 52 * k, 42 * k)
 	draw_set_transform(Vector2(0, 0), -0.006)
 	draw_rect(Rect2(box.position + Vector2(2, 4) * k, box.size), Color(0, 0, 0, 0.28 * there))
-	draw_texture_rect(Shop.pic("tape_sand"), box, true, Color(0.93, 0.88, 0.74, there))
+	Shop.lay(self, "tape_sand", box, 14.0 * k, Color(0.93, 0.88, 0.74, there))
 	draw_string(font, Vector2(box.position.x + 26 * k, box.position.y + 29 * k), text, HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color(Shop.INK, there))
 	draw_set_transform(Vector2.ZERO)
 

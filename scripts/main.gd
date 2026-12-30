@@ -622,6 +622,7 @@ func _keys(event: InputEvent) -> void:
 			KEY_H: hud.telemetry = not hud.telemetry
 			KEY_V: sound.muted = not sound.muted
 			KEY_N: _next_region()
+			KEY_J: _change_vehicle()
 			KEY_L: _toggle_map()
 			KEY_P: _use_picture(1 - picture.mode)
 			KEY_O: _next_lamps()
@@ -654,6 +655,12 @@ func _still_works(event: InputEvent) -> bool:
 	if event is InputEventJoypadButton:
 		return event.button_index == JOY_BUTTON_BACK or (paper.visible and event.button_index == JOY_BUTTON_DPAD_DOWN)
 	return false
+
+
+## Over to the tracked carrier and its own map.
+func _change_vehicle() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().change_scene_to_file("res://scenes/crawler.tscn")
 
 
 func _next_camera() -> void:

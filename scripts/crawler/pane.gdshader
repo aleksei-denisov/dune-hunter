@@ -14,7 +14,7 @@ void fragment() {
 	float edge = smoothstep(0.36, 0.5, max(abs(fract(UV.x * (plain ? 1.0 : 2.0)) - 0.5), abs(UV.y - 0.5)));
 	float side = plain ? smoothstep(0.75, 0.35, n + 0.6 - film * 1.2) : 0.0;
 	float thick = max(on.a, side * 0.95);
-	vec3 earth = on.a > 0.01 ? on.rgb / on.a * 0.42 : mud_color * (0.8 + 0.6 * n);
+	vec3 earth = on.a > 0.01 ? on.rgb / on.a * 0.22 : mud_color * (0.8 + 0.6 * n);
 	float veil = clamp(film * (0.10 + 0.35 * edge) * (0.5 + n), 0.0, 0.8);
 	float a = 0.05 + 0.04 * edge;
 	vec3 c = vec3(0.02, 0.025, 0.025);

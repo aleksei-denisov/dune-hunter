@@ -92,20 +92,22 @@ void fragment() {
 		float n1 = texture(grain, q * 3.7 + 0.41).r;
 		float h = 0.45 * n0 + 0.35 * n1 + 0.20 * fine;
 		float amount = packs(car, world_up) * (1.0 + 0.35 * UV2.x);
-		float m = amount * 1.45 + (h - 0.5) * 2.1 * (1.0 - 0.35 * min(amount, 1.0)) - 0.66;
+		float m = amount * 1.45 + (h - 0.5) * 1.5 * (1.0 - 0.35 * min(amount, 1.0)) - 0.66;
 		float on = smoothstep(0.0, 0.10, m);
 		if (on > 0.0) {
 			float close = 1.0 - smoothstep(8.0, 20.0, away);
 			float e = 0.02;
-			g = mix(g, vec2(texture(grain, q * 1.1 + 0.13 + vec2(e, 0.0)).r - n0, texture(grain, q * 1.1 + 0.13 + vec2(0.0, e)).r - n0) * 1.7
-					+ vec2(texture(grain, q * 3.7 + 0.41 + vec2(e, 0.0)).r - n1, texture(grain, q * 3.7 + 0.41 + vec2(0.0, e)).r - n1) * 2.2 * close, on);
+			// seen along the surface bumps would only glitter
+			float flat_ = smoothstep(0.05, 0.65, abs(dot(normalize(VERTEX), NORMAL)));
+			g = mix(g, vec2(texture(grain, q * 1.1 + 0.13 + vec2(e, 0.0)).r - n0, texture(grain, q * 1.1 + 0.13 + vec2(0.0, e)).r - n0) * 1.7 * flat_
+					+ vec2(texture(grain, q * 3.7 + 0.41 + vec2(e, 0.0)).r - n1, texture(grain, q * 3.7 + 0.41 + vec2(0.0, e)).r - n1) * 1.5 * close * flat_, on);
 			float deep = smoothstep(0.30, 0.68, h);
-			vec3 mud = mud_color * mix(0.60, 1.45, deep) * (0.85 + 0.35 * fine);
+			vec3 mud = mud_color * mix(0.75, 1.30, deep) * (0.92 + 0.16 * fine);
 			mud = mix(mud * 1.9, mud, mud_wet);
 			col = mix(col, mud, on);
-			rough = mix(rough, mix(0.95, 0.34 + 0.35 * n1, mud_wet), on);
+			rough = mix(rough, mix(0.95, 0.46 + 0.30 * n1 + 0.25 * (1.0 - flat_), mud_wet), on);
 			metal *= 1.0 - on;
-			spec = mix(spec, 0.42, on);
+			spec = mix(spec, 0.30, on);
 			AO = mix(1.0, 0.62 + 0.38 * deep, on);
 		}
 	}

@@ -25,6 +25,21 @@ done
 pids="$pids $!"
 bad=0
 for pid in $pids; do wait "$pid" || bad=1; done
+# the tracked carrier afterwards, so the speed test is not disturbed too much
+pids=""
+for g in rest drive turn slope mud swim logs speed; do
+	"$GODOT" --headless --path . --script res://tests/crawler_tests.gd -- $g > "$out/crawler_$g" 2>&1 &
+	pids="$pids $!"
+done
+"$GODOT" --headless --fixed-fps 60 --path . --script res://tests/crawler_check.gd > "$out/crawler_game" 2>&1 &
+pids="$pids $!"
+for pid in $pids; do wait "$pid" || bad=1; done
+pids=""
+for k in 3:160 160:300 300:450 450:590 575:700 690:896; do        # the whole loop in overlapping pieces
+	"$GODOT" --headless --path . --script res://tests/crawler_tests.gd -- road from=${k%:*} to=${k#*:} > "$out/crawler_road_$k" 2>&1 &
+	pids="$pids $!"
+done
+for pid in $pids; do wait "$pid" || bad=1; done
 cat "$out"/*
 if grep -qE 'SCRIPT ERROR|^ERROR:' "$out"/*; then bad=1; fi
 rm -r "$out"

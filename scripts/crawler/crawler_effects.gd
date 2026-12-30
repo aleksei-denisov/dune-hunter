@@ -158,6 +158,7 @@ func update(dt: float, at: Transform3D) -> void:
 		_run(_spray[side], wet, from, 0.5, 0.8 + 0.3 * minf(absf(v), 6.0))
 		_tint(_spray[side], Color(bright, bright * 0.97, bright * 0.90, 0.5))
 		on_hull += stir * smoothstep(0.5, 4.0, absf(v)) * 0.5
+		on_glass += stir * smoothstep(1.0, 4.5, absf(v)) * 0.10         # the upper run throws it forward
 		if not back:
 			on_glass += stir * minf(absf(v) * 0.10, 0.4)
 	# the bow ploughs

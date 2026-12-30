@@ -33,10 +33,11 @@ void fragment() {
 	float deep = at.y - ground;
 	if (deep < 0.0 || at.x < 0.0 || at.x > 768.0) { discard; }
 	float e = 0.12;
+	float calm = mix(0.13, 0.05, smoothstep(6.0, 60.0, length(VERTEX)));
 	float h = waves(at.xz) * 0.5 + rings(at.xz) * 0.12;
 	float hx = waves(at.xz + vec2(e, 0.0)) * 0.5 + rings(at.xz + vec2(e, 0.0)) * 0.12;
 	float hz = waves(at.xz + vec2(0.0, e)) * 0.5 + rings(at.xz + vec2(0.0, e)) * 0.12;
-	vec3 n = normalize(vec3(-(hx - h) / e, 1.0, -(hz - h) / e) * vec3(0.55, 1.0, 0.55));
+	vec3 n = normalize(vec3(-(hx - h) / e, 1.0, -(hz - h) / e) * vec3(calm, 1.0, calm));
 	if (rain > 0.0) {
 		vec2 c = floor(at.xz * 5.0);
 		float r = fract(sin(dot(c, vec2(12.99, 78.23))) * 43758.5);
@@ -45,12 +46,12 @@ void fragment() {
 		n.xz += rain * 0.35 * cos(d * 40.0) * exp(-abs(d) * 14.0) * (1.0 - t);
 		n = normalize(n);
 	}
-	float foam = smoothstep(0.55, 1.1, rings(at.xz) + 0.35 * texture(grain, at.xz * 0.9).r) * 0.6;
+	float foam = smoothstep(0.45, 1.5, rings(at.xz) + 0.6 * (texture(grain, at.xz * 0.9).r - 0.4) + 0.3 * (texture(grain, at.xz * 2.7).r - 0.4)) * 0.45;
 	foam = max(foam, smoothstep(0.10, 0.0, deep) * 0.15);
 	vec3 tea = mix(vec3(0.060, 0.045, 0.022), vec3(0.012, 0.013, 0.010), smoothstep(0.1, 1.6, deep));
 	ALBEDO = mix(tea, vec3(0.42, 0.38, 0.30), foam);
 	ALPHA = clamp(mix(smoothstep(0.0, 0.05, deep) * 0.45, 0.965, 1.0 - exp(-deep * 2.3)) + foam, 0.0, 1.0);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
-	ROUGHNESS = mix(0.04, 0.6, foam);
-	SPECULAR = 0.5;
+	ROUGHNESS = mix(mix(0.05, 0.16, smoothstep(5.0, 60.0, length(VERTEX))), 0.6, foam);
+	SPECULAR = 0.32;
 }

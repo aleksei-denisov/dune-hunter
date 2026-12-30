@@ -23,7 +23,7 @@ var grain: Texture2D
 var glass: Windscreen
 var dash: CrawlerDash
 var crust := maxf(float(OS.get_environment("DH_MUD")), 0.16)
-var caked := 0.35
+var caked := 0.22
 var burn := 0.0                   # 0 .. 1, the lamps take a moment
 var look := Vector2.ZERO          # rad, where the head is turned: right, up
 var _wash := -1.0
@@ -745,7 +745,7 @@ func draw(f: float) -> void:
 func live(dt: float, splashed: float, on_glass: float, wet_glass: float) -> void:
 	var stir: float = (sim.stir[0] + sim.stir[1]) * 0.5
 	crust = clampf(crust + dt * (stir * 0.045 + splashed * 0.10 + sim.on_belly * absf(sim.vx) * 0.006), 0.0, 1.0)
-	caked = clampf(caked + dt * stir * 0.10, 0.0, 0.62)
+	caked = clampf(caked + dt * stir * 0.10, 0.0, 0.58)
 	if sim.wade > 0.02:
 		var speed := 0.02 + 0.05 * absf(sim.vx)
 		caked = maxf(caked - dt * speed * 1.6, 0.05)
