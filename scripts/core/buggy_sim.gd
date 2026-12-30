@@ -40,7 +40,18 @@ const GRIP_REST := 0.25
 const LOAD_FULL := 3.0        # times its load at rest: more weight on a wheel brings no more grip
 const TYRE_MAX := 60000.0     # N, the hardest hit a wheel passes on, then the rim gives
 const NEVER_BELOW := 0.12     # m of the centre of gravity above the ground
-const FRAME_MAX := 160000.0   # N on one point of the frame
+const FRAME_MAX := 230000.0   # N on one point of the frame
+# A shock absorber lets a fast blow through: up to VALVE its force grows with the speed, then
+# valves open and it grows by a part, above BLOWN it does not grow at all. Without them a stone
+# hit at speed goes straight through the strut and throws the whole buggy.
+const VALVE := 0.9            # m/s
+const BLOWN := 4.0
+const VALVE_BUMP := 0.45
+const VALVE_REBOUND := 0.85
+const REBOUND_DEEP := 1.5     # times harder with the suspension pressed in
+const GROUND_KEEPS := 0.8     # of a blow that presses tyre and ground together hard
+const AIR_CALM := 0.7         # 1/s a tumble dies down in flight: air on cage and wheels, a bit more than for real
+const STOP_BACK := 0.25       # what the bump stops and a flattened tyre give back of what they took
 const SINK_SOFT := 0.05       # m a wheel sinks in the softest sand by its load
 
 var p: BuggyParams
@@ -103,6 +114,7 @@ var accel := Vector3.ZERO     # felt acceleration (without gravity), body frame,
 var air_time := 0.0           # s since the last wheel left the ground
 var landing := 0.0            # vertical speed of the landing in this tick, else 0
 var frame_contact := 0.0      # N on the frame
+var bottomed := 0.0           # m/s with which a wheel ran into its bump stop in this tick
 var wheelspin := false
 var abs_active := false
 
@@ -421,6 +433,11 @@ func _driven(i: int) -> bool:
 	return (df > 0.0) if i < 2 else (df < 1.0)
 
 
+## The share of its full force a shock absorber still has at speed v.
+static func _valve(v: float, open: float) -> float:
+	return 1.0 if v <= VALVE else (VALVE + (minf(v, BLOWN) - VALVE) * open) / v
+
+
 ## Loose masses on their springs: they stay behind when the body speeds up, sink under
 ## load and float up in free fall. Returns the acceleration this takes from the body.
 func _move_loose(felt: Vector3, h: float) -> Vector3:
@@ -454,6 +471,7 @@ func step(dt: float, throttle_in: float, brake_in: float, steer_in: float) -> vo
 	_probe_ground(dt)
 	var h := dt / SUBSTEPS
 	frame_contact = 0.0
+	bottomed = 0.0
 	for k in SUBSTEPS:
 		_substep(h)
 	_telemetry(dt)
@@ -523,16 +541,21 @@ func _substep(h: float) -> void:
 		var v_m := vel + ang_w.cross(basis * _hub_local(i))
 		var closing := hub_vel[i] - v_m.dot(up)   # > 0 while the suspension compresses
 		var c := 0.0
+		var give := _valve(absf(closing), VALVE_BUMP if closing > 0.0 else VALVE_REBOUND)
 		if closing > 0.0:
 			# bypass shock: soft in the middle of the travel, hard near its end
 			c = _bump[i] * lerpf(1.0, p.bypass_gain, smoothstep(0.55, 0.95, comp / travel[i]))
 		else:
-			c = _rebound[i]
-		c = minf(c, 0.7 * _mu_hub[i] / h)   # the most an explicit step can take
+			# and it lets go slowly from deep down, so the springs do not throw the body back up
+			c = _rebound[i] * lerpf(1.0, REBOUND_DEEP, smoothstep(0.35, 0.85, comp / travel[i]))
+		c = minf(c * give, 0.7 * _mu_hub[i] / h)   # the most an explicit step can take
 		var f := _preload[i] + _spring[i] * comp + c * closing
 		var into := p.bump_stop_length - ext[i]
 		if into > 0.0:
-			f += p.bump_stop_stiffness * into * (0.4 + into / p.bump_stop_length) + 900.0 * maxf(closing, 0.0)
+			bottomed = maxf(bottomed, closing)
+			# it eats the blow: hard on the way in, tired on the way out
+			f += p.bump_stop_stiffness * into * (0.4 + into / p.bump_stop_length) * lerpf(STOP_BACK, 1.0, smoothstep(-0.25, 0.05, closing))
+			f += minf(p.bump_stop_damping * smoothstep(0.0, 0.03, into), 0.5 * _mu_hub[i] / h) * maxf(closing, 0.0) * give
 		if comp < 0.0:   # hanging on the droop limiter
 			f = 60000.0 * comp + 700.0 * closing
 		fs[i] = f
@@ -565,9 +588,14 @@ func _substep(h: float) -> void:
 		var pen := radius[i] * sqrt(maxf(1.0 - lean * lean, 0.0)) - dist[i]
 		var load_n := 0.0
 		if pen > 0.0 and absf(lean) < 0.9 and n.dot(up) > 0.0:
-			load_n = p.tyre_stiffness * pen - p.tyre_damping * v.dot(n)
+			var press := v.dot(n)
+			load_n = p.tyre_stiffness * pen - p.tyre_damping * press
+			# ground pressed together does not spring back, sand least of all
+			if press > 0.0:
+				var deep := smoothstep(1.2, 3.5, load_n / _static_load[i])
+				load_n *= 1.0 - GROUND_KEEPS * maxf(deep, 0.6 * soft[i]) * smoothstep(0.0, 0.5, press)
 			if pen > 0.14:   # the tyre is flat, the rim takes over
-				load_n += 3.0 * p.tyre_stiffness * (pen - 0.14)
+				load_n += 3.0 * p.tyre_stiffness * (pen - 0.14) * lerpf(1.0, STOP_BACK, smoothstep(-0.2, 0.4, press))
 		fz[i] = clampf(load_n, 0.0, TYRE_MAX)
 		axle_w[i] = axle
 		fwd_w[i] = n.cross(axle).normalized()
@@ -693,8 +721,8 @@ func _substep(h: float) -> void:
 			var vn := v.dot(fn)
 			# sand gives way and does not spring back: far less push on the way out,
 			# but the deeper, the harder, so nothing gets through it
-			var hard := 55000.0 * pen * (1.0 + 10.0 * pen) if vn < 0.0 else 16000.0 * pen
-			var press := clampf(hard - 3500.0 * (1.0 + 3.0 * pen) * vn, 0.0, FRAME_MAX)
+			var hard := 80000.0 * pen * (1.0 + 10.0 * pen) if vn < 0.0 else 14000.0 * pen
+			var press := clampf(hard - 5000.0 * (1.0 + 3.0 * pen) * vn, 0.0, FRAME_MAX)
 			var vt := v - fn * vn
 			var f := fn * press - vt * (0.6 * press / maxf(vt.length(), 0.6))
 			f_ext += f
@@ -717,7 +745,7 @@ func _substep(h: float) -> void:
 	var t_b := torque * basis
 	var iw := _body_inertia * ang
 	ang += (t_b - ang.cross(iw)) / _body_inertia * h
-	ang -= ang * minf(0.06 * h, 1.0)
+	ang -= ang * (AIR_CALM if air_time > 0.0 else 0.06) * h
 	var turn := ang.length() * h
 	if turn > 1e-9:
 		rot = (rot * Quaternion(ang.normalized(), turn)).normalized()

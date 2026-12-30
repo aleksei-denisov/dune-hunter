@@ -375,3 +375,35 @@ class Selector extends Control:
 			if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT and e.pressed:
 				chosen.emit(i)
 				accept_event()
+
+
+## The pointer: a mechanic's glove. It points at what can be used, lies open on paper and
+## closes when it takes hold. Drawn here, not by the system, so it is as sharp as the rest.
+class Pointer extends Control:
+	const TIP := {"hand_point": Vector2(15.5, 2.0), "hand_open": Vector2(22.0, 26.0), "hand_grab": Vector2(17.0, 21.0)}
+	var _kind := ""
+	var _at := Vector2.INF
+
+	func _init() -> void:
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		hide()
+
+	## kind: point, open, grab, or nothing.
+	func live(kind: String) -> void:
+		visible = kind != ""
+		var at := get_global_mouse_position()
+		if visible and (at != _at or kind != _kind):
+			_at = at
+			_kind = kind
+			queue_redraw()
+
+	func _draw() -> void:
+		var name_ := "hand_" + _kind
+		var t := Shop.pic(name_)
+		var s := t.get_size() / FINE * 0.92
+		var lift := 0.35 if _kind == "grab" else 1.0
+		for k in [[Vector2(3, 5) * lift, Color(0.03, 0.02, 0.01, 0.34)], [Vector2.ZERO, Color.WHITE]]:
+			draw_set_transform(_at + k[0], -0.30, Vector2.ONE)
+			draw_texture_rect(t, Rect2(-TIP[name_] * 0.92, s), false, k[1])

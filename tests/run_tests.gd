@@ -183,12 +183,12 @@ func _balance() -> void:
 	check(s.ang.length() < 0.75, "and does not start to spin by itself (%.2f rad/s)" % s.ang.length())
 
 
-## It moves like half a ton and more, not like a model car.
+## It moves like a ton and more, not like a model car.
 func _heft() -> void:
 	print("Weight")
 	var spin := []
 	var slow := []
-	for m in [500.0, 780.0, 1200.0]:
+	for m in [780.0, 1200.0, 1800.0]:
 		p.mass = m
 		var s := car(plane(), 60.0)
 		s.roll_at(15.0)
@@ -202,7 +202,7 @@ func _heft() -> void:
 			s.step(DT, 1, 0, 0)
 			t += DT
 		slow.append(t)
-	p.mass = 780.0
+	p.mass = 1200.0
 	check(spin[0] > spin[1] and spin[1] > spin[2], "the heavier, the less gas turns it in the air: %.0f, %.0f, %.0f deg/s" % [rad_to_deg(spin[0]), rad_to_deg(spin[1]), rad_to_deg(spin[2])])
 	check(slow[0] < slow[1] and slow[1] < slow[2], "and the slower it goes from 60 to 100 km/h: %.1f, %.1f, %.1f s" % slow)
 	# landing: it squats, comes back slowly and does not bounce over its ride height

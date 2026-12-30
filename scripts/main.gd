@@ -16,6 +16,7 @@ var relief: Relief
 var trip := MapView.Trip.new()
 var navigator: Navigator
 var paper: BigMap
+var pointer := Shop.Pointer.new()
 var signs: WorldHud
 var proving: Proving
 var goggles := ColorRect.new()
@@ -113,6 +114,7 @@ func _ready() -> void:
 	paper.carried.connect(_carry)
 	layer.add_child(paper)
 	layer.add_child(garage)
+	layer.add_child(pointer)
 	cam_mode = int(OS.get_environment("DH_CAM"))
 	var at := OS.get_environment("DH_AT").split_floats(",")
 	if at.size() == 2:
@@ -255,6 +257,8 @@ func _physics_process(dt: float) -> void:
 		_shake = minf(sim.landing * 0.007, 0.07)
 		_bob_v -= minf(sim.landing, 12.0) * 0.45
 		effects.burst(sim.landing)
+	elif sim.bottomed > 1.5:      # the driver feels the bump stops too
+		_shake = maxf(_shake, minf(sim.bottomed * 0.006, 0.045))
 	if absf(sim.pos.x) > REBASE or absf(sim.pos.z) > REBASE:
 		_rebase(roundf(sim.pos.x), roundf(sim.pos.z))
 
@@ -269,6 +273,7 @@ func _rebase(dx: float, dz: float) -> void:
 
 func _process(dt: float) -> void:
 	_time += dt
+	_mouse()
 	if garage.visible:
 		proving.frame(dt, camera, Vector2(Garage.PANEL / garage.size.x, (Garage.LOW - Garage.HEAD) / garage.size.y))
 		sound.update(proving.now.sim, dt)
@@ -429,7 +434,6 @@ func _drag(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 		if event.pressed and cam_mode == 2:
 			_dragging = true
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		elif not event.pressed:
 			_let_go()
 	elif event is InputEventMouseMotion and _dragging:
@@ -438,14 +442,25 @@ func _drag(event: InputEvent) -> void:
 
 
 func _let_go() -> void:
-	if _dragging:
-		_dragging = false
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_dragging = false
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		_let_go()
+
+
+## No pointer while driving, a glove on the map and in the setup.
+func _mouse() -> void:
+	var want := Input.MOUSE_MODE_CAPTURED if _dragging else Input.MOUSE_MODE_HIDDEN
+	if Input.mouse_mode != want:
+		Input.mouse_mode = want
+	var kind := ""
+	if paper.visible:
+		kind = paper.glove()
+	elif garage.visible:
+		kind = garage.glove()
+	pointer.live(kind)
 
 
 ## Physical keys, so it works the same with a Russian layout.

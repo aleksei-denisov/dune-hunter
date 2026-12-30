@@ -398,7 +398,7 @@ func _cockpit() -> void:
 		for i in 3:
 			w.rod(turn * Vector3(0.062 + i * 0.026, -0.0125 + i * 0.0026, 0), turn * Vector3(0.062 + i * 0.026, -0.0085 + i * 0.0026, 0), 0.0092 - i * 0.0012, 16)
 	w.use(BLACK, 0.35, 0.4)
-	w.lathe([Vector2(-0.045, 0.030), Vector2(-0.020, 0.044), Vector2(-0.008, 0.044), Vector2(-0.006, 0.040)], Transform3D.IDENTITY, 28)
+	w.lathe([Vector2(-0.045, 0.030), Vector2(-0.020, 0.044), Vector2(-0.008, 0.044), Vector2(-0.006, 0.042), Vector2(-0.006, 0.0)], Transform3D.IDENTITY, 36)      # closed: nothing shines through between button and bolts
 	w.use(CHROME, 0.3, 0.9)
 	for i in 6:
 		var a := TAU * (i + 0.5) / 6

@@ -17,7 +17,7 @@ for g in steer diffs engine live fuzz bench; do
 done
 "$GODOT" --headless --path . --script res://tests/driver_tests.gd > "$out/driver" 2>&1 &
 pids="$pids $!"
-for g in hills hold ground; do
+for g in hills hold ground stones; do
 	"$GODOT" --headless --path . --script res://tests/stability_tests.gd -- $g > "$out/stability_$g" 2>&1 &
 	pids="$pids $!"
 done

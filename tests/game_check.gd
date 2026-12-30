@@ -195,6 +195,7 @@ func _run() -> void:
 	check(main.trip.way.size() > 50 and main.trip.metres > 500.0, "the way driven is kept, %.1f km" % (main.trip.metres / 1000.0))
 	await tap(KEY_L)
 	check(main.paper.visible and main.waiting(), "L unfolds the map")
+	check(main.pointer.visible, "a glove points on the map")
 	guard = 0
 	while main.relief.busy() and guard < 6000:
 		guard += 1
@@ -214,6 +215,7 @@ func _run() -> void:
 	main.trip.goal = there
 	await tap(KEY_L)
 	check(not main.paper.visible and main.signs._beam.visible, "a light marks it in the world")
+	check(not main.pointer.visible and Input.mouse_mode != Input.MOUSE_MODE_VISIBLE or DisplayServer.get_name() == "headless" and not main.pointer.visible, "no pointer while driving")
 	await tap(KEY_L)
 	main.paper.carried.emit(main.trip.goal)
 	await wait(5)

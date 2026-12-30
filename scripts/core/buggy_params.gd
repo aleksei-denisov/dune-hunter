@@ -10,12 +10,12 @@ var drivetrain := "RWD"              # RWD, FWD, AWD
 var awd_front_split := 0.4
 
 # Chassis
-var mass := 780.0                    # kg, everything including wheels and driver
-var unsprung_front := 28.0           # kg per front wheel
-var unsprung_rear := 38.0
+var mass := 1200.0                    # kg, everything including wheels and driver
+var unsprung_front := 34.0           # kg per front wheel
+var unsprung_rear := 46.0
 var wheelbase := 2.75                # m
 var front_weight := 0.42
-var cg_above_floor := 0.22           # m, centre of gravity above the belly
+var cg_above_floor := 0.16           # m, centre of gravity above the belly
 var cg_height: float:                # m above the ground at rest: a higher ride lifts it
 	get:
 		return clearance + cg_above_floor
@@ -23,12 +23,12 @@ var track_width := 1.75
 var clearance := 0.40                # m under the belly at rest
 # Radii of gyration, m: how far from the centre the mass sits. Inertia = mass x radius^2,
 # so a heavier buggy is also harder to turn, in the air as well
-var gyration_pitch := 1.10
-var gyration_yaw := 1.27
-var gyration_roll := 0.62
+var gyration_pitch := 1.22
+var gyration_yaw := 1.34
+var gyration_roll := 0.66
 # Driver, passenger seat, fuel, engine on its rubber mounts: they give under load and
 # take the centre of gravity with them
-var loose_mass := 140.0              # kg, part of `mass`
+var loose_mass := 200.0              # kg, part of `mass`
 var loose_freq := 1.9                # Hz
 var loose_damping := 0.35
 var loose_reach := 0.14              # m
@@ -36,29 +36,30 @@ var loose_reach := 0.14              # m
 # Wheels: the tyre is a spring too
 var radius_front := 0.36
 var radius_rear := 0.40
-var tyre_stiffness := 110000.0       # N/m
-var tyre_damping := 700.0            # Ns/m
+var tyre_stiffness := 130000.0       # N/m
+var tyre_damping := 1100.0            # Ns/m
 
 # Suspension, all at the wheel
 var travel_front := 0.42             # m
 var travel_rear := 0.46
-var spring_front := 8800.0           # N/m
-var spring_rear := 11200.0
-var damper_bump_front := 850.0       # Ns/m, wheel moving up
-var damper_bump_rear := 1050.0
-var damper_rebound_front := 1500.0
-var damper_rebound_rear := 1900.0
+var spring_front := 12600.0           # N/m
+var spring_rear := 17000.0
+var damper_bump_front := 1800.0       # Ns/m, wheel moving up
+var damper_bump_rear := 2400.0
+var damper_rebound_front := 3300.0
+var damper_rebound_rear := 4400.0
 var bypass_gain := 2.4               # damping multiplier at the end of the bump travel
 var bump_stop_length := 0.09         # m of travel with the bump stop in contact
 var bump_stop_stiffness := 90000.0   # N/m
-var anti_roll_front := 3500.0        # N per m of left/right difference
-var anti_roll_rear := 1200.0
+var bump_stop_damping := 4000.0      # Ns/m, hydraulic: takes the last of a hard landing
+var anti_roll_front := 5000.0        # N per m of left/right difference
+var anti_roll_rear := 1800.0
 
 # Engine and transmission
 # The curve is built from these numbers, without the turbo
-var max_torque := 225.0              # Nm
+var max_torque := 320.0              # Nm
 var torque_rpm := 4000.0
-var max_power_hp := 166.0            # metric hp near the redline
+var max_power_hp := 235.0            # metric hp near the redline
 var idle_rpm := 950.0
 var redline := 6800.0
 var gears: Array = [3.0, 2.05, 1.5, 1.15]
@@ -77,8 +78,8 @@ var boost_bar := 0.0
 var boost_spool := 3000.0            # rpm where it starts to spool, full 1500 rpm later
 var boost_lag := 0.35                # s
 var shift_time := 0.15
-var wheel_inertia_front := 1.3       # kg m^2
-var wheel_inertia_rear := 2.2
+var wheel_inertia_front := 1.70       # kg m^2
+var wheel_inertia_rear := 2.80
 var engine_inertia := 0.12
 var engine_brake := 45.0             # Nm at redline with the throttle shut
 var clutch_rpm := 2600.0
@@ -95,7 +96,7 @@ var torsen_bias := 3.0               # how many times more torque the slower sid
 var viscous_rate := 35.0             # Nm per rad/s of difference
 
 # Brakes
-var brake_force := 7500.0            # N, total at full pedal
+var brake_force := 11500.0            # N, total at full pedal
 var brake_bias_front := 0.55
 
 # Tyres on sand: the peak comes at a much larger slip than on asphalt and

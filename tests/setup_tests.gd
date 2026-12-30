@@ -149,10 +149,10 @@ func _diffs() -> void:
 	firm.slope = 0.2
 	var awd := {}
 	for kind in ["open", "viscous", "torsen", "lsd", "locked"]:
-		awd[kind] = _pull(params({"drivetrain": "AWD", "awd_front_split": 0.5, "center_diff": kind, "max_torque": 350.0, "max_power_hp": 260.0}), firm)
+		awd[kind] = _pull(params({"drivetrain": "AWD", "awd_front_split": 0.5, "center_diff": kind, "max_torque": 540.0, "max_power_hp": 400.0}), firm)
 		print("  centre %-8s %.1f m, front/rear difference up to %.1f rad/s" % [kind, awd[kind].dist, awd[kind].axles])
 	check(awd.locked.axles < 0.1 and awd.open.axles > 1.0, "centre locker ties the axles together")
-	var rwd := _pull(params({"max_torque": 350.0, "max_power_hp": 260.0}), firm)
+	var rwd := _pull(params({"max_torque": 540.0, "max_power_hp": 400.0}), firm)
 	check(awd.locked.dist > rwd.dist * 1.3, "uphill in soft sand AWD goes %.0f m, RWD %.0f m" % [awd.locked.dist, rwd.dist])
 	var all := car(params({"drivetrain": "AWD", "front_diff": "locked", "center_diff": "locked", "rear_diff": "locked"}), split)
 	var worst := 0.0
@@ -237,7 +237,7 @@ func _live() -> void:
 	s.rebuild()
 	for i in 360:
 		s.step(DT, 0, 0, 0)
-	check(absf(s.pos.y - 0.47) < 0.03, "and lowers it again (%.2f m)" % s.pos.y)
+	check(absf(s.pos.y - s.p.cg_height) < 0.03, "and lowers it again (%.2f m)" % s.pos.y)
 	var dive := {}
 	for k in [6000.0, 30000.0]:
 		var c := car(params({"spring_front": k, "spring_rear": k}), null, 20.0)
@@ -303,7 +303,7 @@ func _live() -> void:
 ## The test track has to tell setups apart the way a real one does.
 func _bench() -> void:
 	print("Test track of the setup screen")
-	var tried := {"factory": {}, "stiff": {"spring_front": 20000.0, "spring_rear": 24000.0}, "heavy": {"mass": 1400.0}, "weak brakes": {"brake_force": 4500.0}, "strong": {"max_torque": 330.0, "max_power_hp": 260.0}, "long travel": {"travel_front": 0.75, "travel_rear": 0.84}}
+	var tried := {"factory": {}, "stiff": {"spring_front": 20000.0, "spring_rear": 24000.0}, "heavy": {"mass": 1900.0}, "weak brakes": {"brake_force": 4500.0}, "strong": {"max_torque": 480.0, "max_power_hp": 380.0}, "long travel": {"travel_front": 0.75, "travel_rear": 0.84}}
 	var out := {}
 	for n in tried:
 		var p := params()
@@ -316,7 +316,7 @@ func _bench() -> void:
 	check(out["stiff"].roll < f.roll - 0.5, "stiffer springs lean less: %.1f against %.1f degrees" % [out["stiff"].roll, f.roll])
 	check(out["heavy"].to60 > f.to60 + 0.3 and out["heavy"].stop > f.stop, "a heavy one is slower: %.1f against %.1f s" % [out["heavy"].to60, f.to60])
 	check(out["weak brakes"].stop > f.stop * 1.2, "weak brakes need longer: %.1f against %.1f m" % [out["weak brakes"].stop, f.stop])
-	check(out["strong"].top > f.top + 10.0, "more power is faster: %.0f against %.0f km/h" % [out["strong"].top, f.top])
+	check(out["strong"].top > f.top + 6.0, "more power is faster: %.0f against %.0f km/h" % [out["strong"].top, f.top])
 	check(out["long travel"].spare > f.spare + 10.0, "more travel leaves more to spare: %.0f against %.0f %%" % [out["long travel"].spare, f.spare])
 	var again := Bench.measure("jump", params())
 	check(is_equal_approx(again.hit, f.hit) and is_equal_approx(again.spare, f.spare), "the same setup gives the same figures")

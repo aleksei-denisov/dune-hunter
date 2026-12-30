@@ -74,12 +74,64 @@ func _init() -> void:
 		var d := _box(x, y, 30, 12, 6.0)
 		return [-minf(-d, 3.0) * 1.3, Color("1f3431"), 0.1, _in(d)])
 	_things()
+	_hands()
 	_bake("screw", 18, 18, func(x: float, y: float) -> Array:
 		var p := Vector2(x - 9.0, y - 9.0)
 		var cut := absf(p.rotated(0.5).x)
 		var h := sqrt(maxf(100.0 - p.length_squared(), 0.0)) * 0.6 - (1.6 if cut < 1.0 else 0.0)
 		return [h, STEEL.darkened(0.12) if cut > 1.0 else Color("38342f"), 0.7, _in(p.length() - 7.6)])
 	quit()
+
+
+## A mechanic's glove of pale leather with a red cuff: it is the pointer. Fingers as [from, to, r].
+func _hand(name_: String, fingers: Array) -> void:
+	_bake(name_, 44, 60, func(x: float, y: float) -> Array:
+		var h := -9.0
+		var d := 9.0
+		var c := Color("d9bd88")
+		var at := Vector2(x, y)
+		for f in fingers:
+			var a: Vector2 = f[0]
+			var b: Vector2 = f[1]
+			var r: float = f[2]
+			var t := clampf((at - a).dot(b - a) / (b - a).length_squared(), 0.0, 1.0)
+			var far := at.distance_to(a.lerp(b, t))
+			d = minf(d, far - r)
+			if far < r:
+				var up := sqrt(r * r - far * far) * 1.15 + float(f[3])
+				if a.distance_to(b) > 9.0:          # creases over the joints
+					for joint: float in [0.34, 0.68]:
+						up -= 0.55 * exp(-pow((t - joint) * a.distance_to(b) / 0.8, 2.0))
+				h = maxf(h, up)
+		var palm := _box(x - 13.5, y - 24.0, 23.5, 21.0, 7.5)
+		d = minf(d, palm)
+		if palm < 0.0:
+			h = maxf(h, 5.2 * (1.0 - pow(1.0 - clampf(-palm / 7.0, 0.0, 1.0), 2.0)))
+		var pad := _box(x - 15.5, y - 26.0, 19.5, 6.5, 2.8)       # guard over the knuckles
+		if pad < 0.0:
+			h = maxf(h, 5.6) + minf(-pad, 1.4) * 0.9
+			c = Color("3a2f28")
+		var seam := absf(absf(x - 25.0) - 4.0)
+		if palm < -2.0 and y > 34.0 and y < 43.0 and seam < 0.6:
+			h -= 0.7
+		var cuff := _box(x - 13.0, y - 43.5, 24.0, 14.5, 2.5)
+		d = minf(d, cuff)
+		if cuff < 0.0:
+			h = 5.4 * sqrt(maxf(1.0 - pow((x - 25.0) / 13.0, 2.0), 0.05)) + minf(-cuff, 1.2)
+			c = RED if y > 47.0 else Color("3a2f28")
+		var grain := _grit.get_noise_2d(x * 1.1, y * 1.1)
+		return [h + 0.16 * grain, c * (1.0 + 0.10 * grain), 0.18, _in(d)])
+
+
+func _hands() -> void:
+	var thumb := [Vector2(17, 39), Vector2(7.5, 29), 3.7, 0.0]
+	var middle := [Vector2(23.0, 28), Vector2(23.0, 22.5), 3.7, 1.6]
+	var ring := [Vector2(29.0, 28), Vector2(29.2, 23.5), 3.6, 1.3]
+	var small := [Vector2(34.0, 30), Vector2(34.6, 27.0), 3.1, 0.8]
+	_hand("hand_point", [thumb, [Vector2(17.5, 28), Vector2(15.5, 5.5), 3.6, 0.6], middle, ring, small])
+	_hand("hand_open", [[Vector2(17, 39), Vector2(4.8, 27), 3.7, 0.0], [Vector2(17.5, 28), Vector2(13.8, 8.0), 3.6, 0.6], [Vector2(23.2, 27), Vector2(23.0, 4.8), 3.7, 0.7],
+			[Vector2(29.0, 28), Vector2(31.4, 7.5), 3.6, 0.6], [Vector2(34.0, 30), Vector2(39.0, 14.0), 3.1, 0.4]])
+	_hand("hand_grab", [[Vector2(17.5, 28), Vector2(17.0, 22.5), 3.7, 1.5], middle, ring, small, [Vector2(15, 38), Vector2(13.0, 26), 3.7, 2.6]])
 
 
 ## What lies on the map and beside it.

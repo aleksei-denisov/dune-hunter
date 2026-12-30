@@ -8,87 +8,69 @@ const R: Array[float] = [0.062, 0.062, 0.036, 0.036]
 const FROM := -2.36               # rad, angle of the lowest mark, clockwise from the top
 const TO := 2.36
 const PIX := 512
+const GEARS := "RN123456"
 
 var sim: BuggySim
 var black_paint: Material      # the paint shader of the buggy
-var _needles: Array[Node3D] = []
+var _dials: Array[ShaderMaterial] = []      # four and the gear
 var _shown: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var _face: Faces
 var _view: SubViewport
 var _lamps: Array[StandardMaterial3D] = []
-var _state := ""
+var _gear := -9
+var _drawn := false            # the picture of the faces is up to date
 
 
-## The picture with all faces: four dials and the gear next to each other.
+## The picture with all faces: four dials next to each other, then the gears.
 class Faces extends Control:
 	var redline := 6800.0
-	var gear := "1"
 
 	func _draw() -> void:
-		var font := ThemeDB.fallback_font
-		draw_rect(Rect2(0, 0, PIX * 5, PIX), Color("101113"))
-		_dial(font, 0, "km/h", 160, 20, 10, 1.0, 999)
-		_dial(font, 1, "RPM x1000", 8, 1, 0.5, 1.0, redline / 1000.0)
-		_dial(font, 2, "BOOST bar", 2, 1, 0.25, 1.0, 1.5)
-		_dial(font, 3, "OIL bar", 8, 2, 1, 1.0, 999)
-		draw_string(font, Vector2(PIX * 4, PIX * 0.86), gear, HORIZONTAL_ALIGNMENT_CENTER, PIX, 440, Color("ffb020"))
+		draw_rect(Rect2(Vector2.ZERO, size), Color("0c0d0f"))
+		_dial(0, "км/ч", 160, 40, 10, 999)
+		_dial(1, "x1000", 8, 1, 0.5, redline / 1000.0)
+		_dial(2, "турбо", 2, 1, 0.25, 1.5)
+		_dial(3, "масло", 8, 4, 1, 999)
+		for i in GEARS.length():
+			draw_string(Shop.bold(), Vector2(PIX * 4 + i * PIX * 0.5, PIX * 0.70), GEARS[i], HORIZONTAL_ALIGNMENT_CENTER, PIX * 0.5, 280, Color("ffb020"))
 
-	func _dial(font: Font, i: int, name_: String, top: float, big: float, small: float, _k: float, red: float) -> void:
+	## Few figures and big ones: on the screen a dial is hardly larger than a coin.
+	func _dial(i: int, name_: String, top: float, big: float, small: float, red: float) -> void:
+		var font := Shop.bold()
 		var c := Vector2(PIX * (i + 0.5), PIX * 0.5)
 		var r := PIX * 0.5
 		var tiny := i > 1
 		if red < top:
-			draw_arc(c, r * 0.90, lerpf(FROM, TO, red / top) - PI / 2, TO - PI / 2, 40, Color("d8281a"), r * 0.10)
+			draw_arc(c, r * 0.89, lerpf(FROM, TO, red / top) - PI / 2, TO - PI / 2, 40, Color("e02a18"), r * 0.13)
 		var v := 0.0
 		while v <= top + 0.001:
 			var a := lerpf(FROM, TO, v / top) - PI / 2
 			var d := Vector2(cos(a), sin(a))
 			var main := absf(v / big - roundf(v / big)) < 0.01
-			draw_line(c + d * r * 0.95, c + d * r * (0.78 if main else 0.86), Color("f2efe4"), r * (0.030 if main else 0.016), true)
+			var half := absf(v / big * 2.0 - roundf(v / big * 2.0)) < 0.01
+			if main or half or not tiny:
+				draw_line(c + d * r * 0.96, c + d * r * (0.76 if main else 0.84), Color("fbf7ea"), r * (0.050 if main else 0.026), true)
 			if main:
-				var px := int(r * (0.30 if tiny else (0.17 if i == 0 else 0.24)))
-				draw_string(font, c + d * r * 0.61 + Vector2(-r * 0.3, px * 0.36), str(int(v)), HORIZONTAL_ALIGNMENT_CENTER, r * 0.6, px, Color("f2efe4"))
+				var px := int(r * (0.40 if tiny else (0.30 if i == 0 else 0.32)))
+				draw_string(font, c + d * r * (0.50 if i == 0 else 0.56) + Vector2(-r * 0.4, px * 0.36), str(int(v)), HORIZONTAL_ALIGNMENT_CENTER, r * 0.8, px, Color("fbf7ea"))
 			v += small
-		draw_string(font, c + Vector2(-r * 0.7, r * 0.44), name_, HORIZONTAL_ALIGNMENT_CENTER, r * 1.4, int(r * (0.19 if tiny else 0.13)), Color("b9b5a6"))
+		draw_string(font, c + Vector2(-r * 0.7, r * (0.82 if tiny else 0.74)), name_, HORIZONTAL_ALIGNMENT_CENTER, r * 1.4, int(r * (0.27 if tiny else 0.20)), Color("cfc9b6"))
 
 
 func _init(car: BuggySim) -> void:
 	sim = car
 	_view = SubViewport.new()
-	_view.size = Vector2i(PIX * 5, PIX)
+	_view.size = Vector2i(PIX * 8, PIX)
 	_view.disable_3d = true
 	_view.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_face = Faces.new()
-	_face.size = Vector2(PIX * 5, PIX)
+	_face.size = Vector2(PIX * 8, PIX)
 	_view.add_child(_face)
 	add_child(_view)
+	RenderingServer.frame_post_draw.connect(_keep)
 	var tilt := Basis(Vector3.RIGHT, -0.25)           # a face that looks at the driver
 	for i in 4:
 		_plane(i, R[i] * 0.97, Transform3D(tilt, AT[i] + tilt * Vector3(0, 0, 0.007)), true)
-		var needle := Node3D.new()
-		needle.transform = Transform3D(tilt, AT[i] + tilt * Vector3(0, 0, 0.0095))
-		add_child(needle)
-		var n := Node3D.new()
-		needle.add_child(n)
-		var k := MeshInstance3D.new()
-		var b := PrismMesh.new()
-		b.size = Vector3(R[i] * 0.085, R[i] * 0.98, 0.0012)
-		k.mesh = b
-		k.position.y = R[i] * 0.32
-		k.material_override = _glow(Color("ff4a18"), 0.35)
-		n.add_child(k)
-		var cap := MeshInstance3D.new()
-		var cy := CylinderMesh.new()
-		cy.top_radius = R[i] * 0.12
-		cy.bottom_radius = R[i] * 0.13
-		cy.height = 0.004
-		cap.mesh = cy
-		cap.rotation.x = PI / 2
-		cap.material_override = _glow(Color("151517"), 0.0)
-		n.add_child(cap)
-		for m in [k, cap]:
-			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_needles.append(n)
 	# gear display and three lamps over the switches
 	_plane(4, 0.021, Transform3D(tilt, Vector3(0.165, 0.525, -0.6985)), false)
 	for i in 3:
@@ -131,13 +113,9 @@ func mount(pic: Texture2D) -> void:
 	q.size = Vector2(0.140, 0.105)
 	glass.mesh = q
 	glass.position = Vector3(0, 0.003, 0.0095)
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.02, 0.02, 0.02)
-	m.roughness = 0.18
-	m.emission_enabled = true
-	m.emission_texture = pic
-	m.emission_energy_multiplier = 1.15
-	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var m := ShaderMaterial.new()
+	m.shader = load("res://scripts/game/screen.gdshader")
+	m.set_shader_parameter("pic", pic)
 	glass.material_override = m
 	glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	node.add_child(glass)
@@ -160,16 +138,18 @@ func _plane(cell: int, r: float, at: Transform3D, is_round: bool) -> void:
 	for i in n:
 		for c in [Vector2.ZERO, Vector2.from_angle(PI / 4 - TAU * i / n), Vector2.from_angle(PI / 4 - TAU * (i + 1) / n)]:
 			var p: Vector2 = c * (1.0 if is_round else 1.2)
+			var q: Vector2 = c if is_round else c * sqrt(2.0)
 			st.set_normal(Vector3.BACK)
-			st.set_uv(Vector2((cell + 0.5 + p.x * (0.5 if is_round else 0.55)) / 5.0, 0.5 - p.y * (0.5 if is_round else 0.55)))
+			st.set_uv(Vector2(0.5 + q.x * 0.5, 0.5 - q.y * 0.5))
 			st.add_vertex(Vector3(p.x, p.y, 0) * r)
-	var m := StandardMaterial3D.new()
-	m.albedo_texture = _view.get_texture()
-	m.roughness = 0.45
-	m.emission_enabled = true
-	m.emission_texture = _view.get_texture()
-	m.emission_energy_multiplier = 0.25 if is_round else 1.6
-	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var m := ShaderMaterial.new()
+	m.shader = load("res://scripts/game/dial.gdshader")
+	m.set_shader_parameter("faces", _view.get_texture())
+	m.set_shader_parameter("needle", is_round)
+	m.set_shader_parameter("light", 0.30 if is_round else 1.6)
+	if is_round:
+		m.set_shader_parameter("part", Vector4(cell / 8.0, 0.0, 1.0 / 8.0, 1.0))
+	_dials.append(m)
 	st.set_material(m)
 	var node := MeshInstance3D.new()
 	node.mesh = st.commit()
@@ -178,20 +158,36 @@ func _plane(cell: int, r: float, at: Transform3D, is_round: bool) -> void:
 	add_child(node)
 
 
+## The faces as they were just drawn, kept as a picture with smaller copies of itself.
+## Without those the thin strokes break up as soon as the dial is small on the screen.
+func _keep() -> void:
+	if _drawn or not is_inside_tree():
+		return
+	_drawn = true
+	var pic := _view.get_texture().get_image()
+	if pic == null or pic.is_empty():
+		return
+	pic.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(pic)
+	for m in _dials:
+		m.set_shader_parameter("faces", tex)
+
+
 func live(dt: float) -> void:
 	var oil := clampf(sim.rpm / 6800.0, 0.0, 1.0) * 4.6 + 1.0 if sim.rpm > 300.0 else 0.0
 	var want: Array[float] = [absf(sim.vx) * 3.6 / 160.0, sim.rpm / 8000.0, sim.boost / 2.0, oil / 8.0]
 	for i in 4:
 		_shown[i] = lerpf(_shown[i], clampf(want[i], 0.0, 1.03), 1.0 - exp(-dt * [9.0, 22.0, 14.0, 3.0][i]))
-		_needles[i].rotation.z = -lerpf(FROM, TO, _shown[i])
+		_dials[i].set_shader_parameter("turn", lerpf(FROM, TO, _shown[i]))
 	for i in 3:
 		var there := i == 2 or sim.p.drivetrain != "RWD"
 		_lamps[i].emission_energy_multiplier = 3.0 if sim.diff_on[i] and there else 0.0
 		_lamps[i].albedo_color = Color("ff9a10") if sim.diff_on[i] and there else Color("4a3210")
-	var state := "%s %.0f" % [sim.gear_label(), sim.p.redline]
-	if state != _state:
-		_state = state
-		_face.gear = sim.gear_label()
+	if sim.gear != _gear:
+		_gear = sim.gear
+		_dials[4].set_shader_parameter("part", Vector4((4.0 + 0.5 * maxi(GEARS.find(sim.gear_label()), 0) + 0.05) / 8.0, 0.21, 0.4 / 8.0, 0.58))
+	if sim.p.redline != _face.redline:
 		_face.redline = sim.p.redline
 		_face.queue_redraw()
 		_view.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_drawn = false

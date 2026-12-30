@@ -23,6 +23,7 @@ const SHARP := 55.0           # border sharpness
 const NEAR := RoadNet.NEAR
 const STEP := 8.0
 const BLUR := 15              # samples on each side
+const LYING := 0.36          # how far a boulder of one metre looks out of the ground, m
 const BOULDER := 11.0         # m, one boulder at most per cell
 const NO_ROAD := RoadNet.NO_ROAD
 const DIRT := RoadNet.DIRT
@@ -384,7 +385,7 @@ func boulder(cx: int, cz: int) -> Vector4:
 
 ## Boulders are part of the ground, so wheels climb them and the belly hits them.
 func boulder_height(radius: float, rare: float, density: float) -> float:
-	return radius * 0.48 * smoothstep(rare, rare + 0.06, density)
+	return radius * LYING * smoothstep(rare, rare + 0.06, density)
 
 
 func height(x: float, z: float) -> float:

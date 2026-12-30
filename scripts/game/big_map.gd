@@ -264,8 +264,6 @@ func _let_go() -> void:
 	_stroke = PackedVector2Array()
 	_lift = 0.0
 	_busy = true
-	if is_inside_tree() and Input.mouse_mode == Input.MOUSE_MODE_HIDDEN:
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func update(dt: float) -> void:
@@ -322,6 +320,15 @@ func update(dt: float) -> void:
 	_glass.queue_redraw()
 	_close.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_lens.queue_redraw()
+
+
+## How the glove looks now: see Shop.Pointer.
+func glove() -> String:
+	if _hand == "pencil":
+		return ""
+	if _hand != "" or _drag:
+		return "grab"
+	return "point" if _over != "" or not _on_paper(_at) else "open"
 
 
 func zoom(by: float, at: Vector2) -> void:
@@ -432,7 +439,6 @@ func _gui_input(e: InputEvent) -> void:
 		if over != _over:
 			_over = over
 			_busy = true
-		mouse_default_cursor_shape = CURSOR_POINTING_HAND if _over != "" else (CURSOR_DRAG if _drag else CURSOR_ARROW)
 		accept_event()
 	elif e is InputEventMagnifyGesture:
 		zoom(1.0 / e.factor, e.position - sheet.position)
@@ -469,7 +475,6 @@ func _take(what: String) -> void:
 			_grip = _loupe_at - _at
 		"pencil":
 			_hand = "pencil"
-			Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
 			_sounds.hit("stick")
 		"fold": toggle()
 		_: _drag = _on_paper(_at)
@@ -508,7 +513,6 @@ func _stick(at: Vector2) -> void:
 func _with_pencil(e: InputEventMouseButton) -> void:
 	if e.pressed and not _on_paper(_at):
 		_hand = ""
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		_sounds.hit("stick")
 		var there := _what(_at)
 		if there != "" and there != "pencil":

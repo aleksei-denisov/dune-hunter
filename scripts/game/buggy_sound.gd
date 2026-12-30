@@ -14,6 +14,9 @@ var _pressure := 0.0
 var _loaded := false
 
 
+var _stop_wait := 0.0
+
+
 func _init() -> void:
 	var names := ["grass", "wind", "turbo", "road", "skid"]
 	for a in ANCHORS:
@@ -103,7 +106,14 @@ func update(sim: BuggySim, dt: float) -> void:
 	if sim.landing > 1.5:
 		var hard := smoothstep(1.0, 11.0, sim.landing)
 		shot("impact", 0.12 + 0.5 * hard, 0.95 - 0.3 * hard)
-		shot("thud", 0.2 + 0.7 * hard, 0.5 - 0.12 * hard)      # half a ton coming down
+		shot("thud", 0.2 + 0.7 * hard, 0.5 - 0.12 * hard)      # more than a ton coming down
+		_stop_wait = 0.25
+	# a wheel runs into its bump stop: a dull knock through the frame
+	_stop_wait -= dt
+	if sim.bottomed > 1.2 and _stop_wait <= 0.0:
+		var blow := smoothstep(1.0, 7.0, sim.bottomed)
+		shot("thud", 0.16 + 0.5 * blow, 0.62 - 0.14 * blow)
+		_stop_wait = 0.18
 
 
 func _exit_tree() -> void:

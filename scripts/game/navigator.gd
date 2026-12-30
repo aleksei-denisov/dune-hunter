@@ -20,7 +20,7 @@ class Face extends MapView:
 		net()
 		track(Color(1.0, 0.45, 0.15, 0.75), 3.0)
 		marks(Color(0.45, 0.80, 1.0, 0.9), 4.0)
-		var font := ThemeDB.fallback_font
+		var font := Shop.bold()
 		if trip.has_goal():
 			var g := at_screen(trip.goal)
 			draw_dashed_line(at_screen(here()), g, Color(0.55, 0.9, 1.0, 0.9), 3.0, 10.0)
