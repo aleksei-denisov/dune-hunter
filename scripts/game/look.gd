@@ -17,7 +17,7 @@ func _ready() -> void:
 	sun.shadow_enabled = true
 	sun.shadow_blur = 0.7
 	sun.shadow_bias = 0.03
-	sun.shadow_normal_bias = 1.0
+	sun.shadow_normal_bias = 1.6
 	sun.directional_shadow_max_distance = 180.0
 	sun.directional_shadow_split_1 = 0.07
 	sun.directional_shadow_split_2 = 0.2

@@ -306,7 +306,7 @@ func _from_inside(dt: float) -> void:
 	camera.transform = Transform3D(Basis(_level) * Basis(Vector3.UP, -_look.x) * Basis(Vector3.RIGHT, _look.y), e.origin)
 	_shake = move_toward(_shake, 0.0, dt * 0.5)
 	camera.position += camera.basis.y * sin(_time * 53.0) * _shake * 0.12
-	camera.fov = lerpf(66.0, 74.0, smoothstep(5.0, 38.0, sim.speed()))
+	camera.fov = lerpf(69.0, 76.0, smoothstep(5.0, 38.0, sim.speed()))
 	var lens := goggles.material as ShaderMaterial
 	lens.set_shader_parameter("dust", d.goggles)
 	lens.set_shader_parameter("wiped", smoothstep(0.12, 0.80, d.wiping) * 1.3 - 0.15 if d.wiping >= 0.0 else -1.0)

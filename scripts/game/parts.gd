@@ -253,6 +253,45 @@ func mesh(material: Material) -> ArrayMesh:
 	return st.commit()
 
 
+## An arm or a leg in one piece: built straight along y from 0, it bends at y = joint.
+## Two bones without parents; their poses are the frames of the two halves.
+func limb(parent: Node3D, material: Material, joint: float, soft := 0.06) -> Skeleton3D:
+	var bones := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	var straight := PackedFloat32Array()      # where the cloth was before it was bent
+	for p in _v:
+		var w := smoothstep(joint - soft, joint + soft, p.y)
+		bones.append_array([0, 1, 0, 0])
+		weights.append_array([1.0 - w, w, 0.0, 0.0])
+		straight.append_array([p.x, p.y, p.z, 1.0])
+	var a := []
+	a.resize(Mesh.ARRAY_MAX)
+	a[Mesh.ARRAY_VERTEX] = _v
+	a[Mesh.ARRAY_NORMAL] = _n
+	a[Mesh.ARRAY_COLOR] = _c
+	a[Mesh.ARRAY_TEX_UV] = _uv
+	a[Mesh.ARRAY_TEX_UV2] = _uv2
+	a[Mesh.ARRAY_BONES] = bones
+	a[Mesh.ARRAY_WEIGHTS] = weights
+	a[Mesh.ARRAY_CUSTOM0] = straight
+	var made := ArrayMesh.new()
+	made.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
+	made.surface_set_material(0, material)
+	var bent := Skeleton3D.new()
+	parent.add_child(bent)
+	var skin_ := Skin.new()
+	for i in 2:
+		bent.add_bone("half%d" % i)
+		skin_.add_bind(i, Transform3D(Basis.IDENTITY, Vector3(0, -joint * i, 0)))
+	var m := MeshInstance3D.new()
+	m.mesh = made
+	m.skin = skin_
+	m.extra_cull_margin = 1.0
+	bent.add_child(m)
+	m.skeleton = NodePath("..")
+	return bent
+
+
 func node(parent: Node3D, material: Material) -> MeshInstance3D:
 	var m := MeshInstance3D.new()
 	m.mesh = mesh(material)

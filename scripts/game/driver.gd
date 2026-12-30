@@ -10,10 +10,10 @@ const SUIT_DARK := Color("16181d")
 const WHITE := Color("e8e4da")
 const RED := Color("b8281a")
 const BLACK := Color("17171a")
-const LEATHER := Color("22211f")
+const LEATHER := Color("4a4640")
 
-const HIP := Vector3(-0.20, 0.17, 0.26)
-const SHOULDER := Vector3(0.178, 0.400, 0.030)     # on the body, x by side
+const HIP := Vector3(-0.185, 0.20, 0.26)
+const SHOULDER := Vector3(0.168, 0.395, 0.030)     # on the body, x by side
 const NECK := Vector3(0.0, 0.490, 0.030)
 const EYES := Vector3(0.0, 0.135, -0.105)          # from the neck
 const UPPER := 0.300                               # m, bones of the arm
@@ -21,6 +21,7 @@ const FORE := 0.275
 const THIGH := 0.47
 const SHIN := 0.46
 const WRIST := Vector3(0.040, 0.088, 0.0)          # from the middle of the fist
+const SKEW := 0.38                                 # the palm slants across the bar, towards the little finger
 
 var sim: BuggySim
 var look := Vector2.ZERO          # rad, where the player turns the head: right, up
@@ -35,8 +36,8 @@ var _mat: Material
 var _body := Node3D.new()
 var _head := Node3D.new()
 var _hidden: Array[MeshInstance3D] = []            # not seen with the driver's own eyes
-var _arms: Array = []             # [upper, elbow, fore, fist]
-var _legs: Array = []             # [thigh, knee, shin, boot]
+var _arms: Array = []             # [sleeve, fist]
+var _legs: Array = []             # [trouser leg, boot]
 var _gaze := Vector2.ZERO
 var _shift := 0.0                 # 0 hand on the wheel .. 1 on the lever
 var _hold := 0.0                  # s the hand still has to stay there
@@ -280,52 +281,42 @@ func _hoop(k: Parts, c: Vector3, at: float, off: float, r: float) -> void:
 	k.pipe(path, r, 0.0, 8)
 
 
-## A sleeve along y with folds; r = radii at evenly spaced heights, l = length.
-func _sleeve(k: Parts, r: Array, l: float, folds: float, seed_ := 0.0) -> void:
+## Cloth along y with folds that gather at the joint; r = [height, radius] pairs.
+func _sleeve(k: Parts, r: Array, joint: float, folds: float, seed_ := 0.0) -> void:
 	var rows := []
-	var n := 30
+	var n := 72
+	var from: float = r[0][0]
+	var to: float = r[-1][0]
 	for i in n + 1:
-		var t := float(i) / n
-		var u := t * (r.size() - 1)
-		var j := mini(int(u), r.size() - 2)
-		var base: float = lerpf(r[j], r[j + 1], smoothstep(0.0, 1.0, u - j))
+		var y := lerpf(from, to, float(i) / n)
+		var j := 0
+		while j < r.size() - 2 and y > r[j + 1][0]:
+			j += 1
+		var base := lerpf(r[j][1], r[j + 1][1], smoothstep(0.0, 1.0, (y - r[j][0]) / (r[j + 1][0] - r[j][0])))
+		var bunch := 0.30 + 0.9 * exp(-pow((y - joint) / 0.09, 2.0)) + 0.6 * smoothstep(to - 0.10, to, y)
 		var row := []
-		for q in 25:
-			var a := TAU * q / 24
-			# folds run across and die away between the joints
-			var bunch := pow(absf(t - 0.5) * 2.0, 1.5) * 0.8 + 0.2
-			var fold := sin(t * 46.0 + 1.6 * sin(a + seed_) + seed_) * (0.6 + 0.4 * cos(a * 2.0 + seed_ + t * 7.0))
+		for q in 33:
+			var a := TAU * q / 32
+			var fold := sin(y * 135.0 + 1.5 * sin(a + seed_) + seed_) * (0.55 + 0.45 * cos(a * 2.0 + seed_ + y * 16.0)) + 0.5 * sin(y * 61.0 - 2.0 * cos(a) + seed_)
 			var rr := base * (1.0 + folds * bunch * fold)
-			row.append(Vector3(cos(a) * rr, t * l, sin(a) * rr))
+			row.append(Vector3(cos(a) * rr, y, sin(a) * rr))
 		rows.append(row)
 	k.skin(rows)
 
 
 func _arm(s: float) -> Array:
-	var out := []
 	var k := Parts.new()
 	k.use(SUIT, 0.90, 0.0, 0.05)
-	_sleeve(k, [0.061, 0.058, 0.055, 0.051, 0.048], UPPER, 0.045, s)
+	_sleeve(k, [[-0.02, 0.062], [0.08, 0.060], [0.20, 0.054], [UPPER, 0.050], [UPPER + 0.07, 0.049], [UPPER + 0.16, 0.043], [UPPER + FORE - 0.035, 0.036]], UPPER, 0.030, s)
 	k.use(WHITE, 0.88)
-	k.lathe([Vector2(0.10, 0.0570), Vector2(0.102, 0.0605), Vector2(0.128, 0.0595), Vector2(0.130, 0.056)], Transform3D.IDENTITY, 24)
-	out.append(k.node(self, _mat))
-	k = Parts.new()
-	k.use(SUIT, 0.90, 0.0, 0.05)
-	k.ball(Transform3D(Basis().scaled(Vector3.ONE * 0.050), Vector3.ZERO), 18, 12)
-	out.append(k.node(self, _mat))
-	k = Parts.new()
-	k.use(SUIT, 0.90, 0.0, 0.05)
-	_sleeve(k, [0.049, 0.050, 0.046, 0.040, 0.036], FORE - 0.035, 0.050, 2.0 + s)
-	k.use(SUIT_DARK, 0.92)
-	k.lathe([Vector2(FORE - 0.052, 0.034), Vector2(FORE - 0.050, 0.039), Vector2(FORE - 0.022, 0.038), Vector2(FORE - 0.020, 0.030)], Transform3D.IDENTITY, 24)
+	k.lathe([Vector2(0.10, 0.0590), Vector2(0.102, 0.0625), Vector2(0.128, 0.0610), Vector2(0.130, 0.0570)], Transform3D.IDENTITY, 28)
 	# gauntlet of the glove over the cuff
+	var f := UPPER + FORE
 	k.use(LEATHER, 0.62)
-	k.lathe([Vector2(FORE - 0.075, 0.0400), Vector2(FORE - 0.074, 0.0445), Vector2(FORE - 0.030, 0.0395), Vector2(FORE + 0.004, 0.0315), Vector2(FORE + 0.010, 0.024)], Transform3D.IDENTITY, 24, true)
+	k.lathe([Vector2(f - 0.075, 0.0385), Vector2(f - 0.074, 0.0430), Vector2(f - 0.045, 0.0395), Vector2(f - 0.020, 0.0335), Vector2(f + 0.004, 0.0300), Vector2(f + 0.022, 0.0270), Vector2(f + 0.030, 0.018)], Transform3D.IDENTITY, 28, true)
 	k.use(RED, 0.6)
-	k.lathe([Vector2(FORE - 0.034, 0.0400), Vector2(FORE - 0.033, 0.0420), Vector2(FORE - 0.017, 0.0385), Vector2(FORE - 0.016, 0.0360)], Transform3D.IDENTITY, 24)
-	out.append(k.node(self, _mat))
-	out.append(_fist(s).node(self, _mat))
-	return out
+	k.lathe([Vector2(f - 0.036, 0.0360), Vector2(f - 0.035, 0.0398), Vector2(f - 0.017, 0.0358), Vector2(f - 0.016, 0.0320)], Transform3D.IDENTITY, 28)
+	return [k.limb(self, _mat, UPPER), _fist(s).node(self, _mat)]
 
 
 ## A gloved hand closed around a bar. Origin in the bar, x out over the back of the hand,
@@ -340,7 +331,7 @@ func _fist(s: float) -> Parts:
 		var row := []
 		for i in 21:
 			var a := TAU * i / 20
-			row.append(Vector3(q[1] + signf(cos(a)) * pow(absf(cos(a)), 0.8) * q[2], q[0], (q[4] + signf(sin(a)) * pow(absf(sin(a)), 0.7) * q[3]) * t))
+			row.append(Vector3(q[1] + signf(cos(a)) * pow(absf(cos(a)), 0.8) * q[2], q[0], (q[4] - SKEW * maxf(q[0], 0.0) + signf(sin(a)) * pow(absf(sin(a)), 0.7) * q[3]) * t))
 		rows.append(row)
 	k.skin(rows)
 	# four fingers around the bar
@@ -354,44 +345,36 @@ func _fist(s: float) -> Parts:
 		k.use(LEATHER, 0.62)
 		k.pipe(path, r, 0.02, 20)
 		k.ball(Transform3D(Basis().scaled(Vector3.ONE * r), path[-1]), 20, 12)
-		k.use(RED, 0.5)            # guards on the joints
+		k.use(Color("3a3b40"), 0.45)     # guards on the joints
 		k.ball(Transform3D(Basis(Vector3.BACK, 0.75).scaled(Vector3(0.0055, 0.0100, r * 0.80)), Vector3(0.0395 * g, -0.0150 * g, z)), 12, 8)
 		k.ball(Transform3D(Basis(Vector3.BACK, -0.20).scaled(Vector3(0.0100, 0.0045, r * 0.75)), Vector3(0.012 * g, -0.0375 * g, z)), 12, 8)
 	# thumb over the near side
 	k.use(LEATHER, 0.62)
-	var thumb := [Vector3(0.036, 0.066, 0.026 * t), Vector3(0.026, 0.046, 0.041 * t), Vector3(0.008, 0.032, 0.046 * t), Vector3(-0.014, 0.0255, 0.040 * t), Vector3(-0.024, 0.020, 0.034 * t)]
+	var thumb := [Vector3(0.034, 0.066, -0.004 * t), Vector3(0.023, 0.045, 0.020 * t), Vector3(0.007, 0.0315, 0.040 * t), Vector3(-0.012, 0.0265, 0.053 * t), Vector3(-0.029, 0.0215, 0.058 * t)]
 	k.pipe(thumb, 0.0122, 0.02, 20)
 	k.ball(Transform3D(Basis().scaled(Vector3.ONE * 0.0122), thumb[-1]), 20, 12)
-	k.ball(Transform3D(Basis().scaled(Vector3(0.018, 0.028, 0.016)), Vector3(0.030, 0.058, 0.026 * t)), 14, 10)
+	k.ball(Transform3D(Basis().scaled(Vector3(0.0165, 0.030, 0.0180)), Vector3(0.0285, 0.056, 0.004 * t)), 18, 12)
 	# padded back of the hand with a stripe
 	k.use(SUIT_DARK, 0.75)
-	k.box(Vector3(0.006, 0.046, 0.058), Vector3(0.0640, 0.044, 0.0), 0.0028, Basis(Vector3.BACK, -0.03))
+	k.box(Vector3(0.006, 0.046, 0.058), Vector3(0.0640, 0.044, -0.017 * t), 0.0028, Basis(Vector3.BACK, -0.03) * Basis(Vector3.RIGHT, -0.36 * t))
 	k.use(RED, 0.6)
 	for i in 3:
-		k.box(Vector3(0.004, 0.034, 0.008), Vector3(0.0672, 0.044, (i - 1) * 0.017), 0.0018, Basis(Vector3.BACK, -0.03))
+		k.box(Vector3(0.004, 0.034, 0.008), Vector3(0.0672, 0.044, (i - 1) * 0.017 - 0.017 * t), 0.0018, Basis(Vector3.BACK, -0.03) * Basis(Vector3.RIGHT, -0.36 * t))
 	return k
 
 
 func _leg(s: float) -> Array:
-	var out := []
 	var k := Parts.new()
 	k.use(SUIT, 0.90, 0.0, 0.1)
-	_sleeve(k, [0.092, 0.090, 0.082, 0.073, 0.064], THIGH, 0.035, s * 2.0)
-	out.append(k.node(self, _mat))
-	k = Parts.new()
-	k.use(SUIT, 0.90, 0.0, 0.1)
-	k.ball(Transform3D(Basis().scaled(Vector3.ONE * 0.066), Vector3.ZERO), 18, 12)
-	out.append(k.node(self, _mat))
-	k = Parts.new()
-	k.use(SUIT, 0.90, 0.0, 0.1)
-	_sleeve(k, [0.064, 0.063, 0.061, 0.058, 0.055], SHIN * 0.45, 0.035, 1.0 + s)
+	_sleeve(k, [[-0.04, 0.090], [0.10, 0.088], [0.25, 0.079], [THIGH - 0.06, 0.067], [THIGH, 0.066], [THIGH + 0.08, 0.063], [THIGH + 0.20, 0.060]], THIGH, 0.028, s * 2.0)
 	# tall boot with buckles
+	var at := func(p: Vector2) -> Vector2: return p + Vector2(THIGH, 0)
 	k.use(BLACK, 0.55)
-	k.lathe([Vector2(0.15, 0.054), Vector2(0.151, 0.067), Vector2(0.24, 0.064), Vector2(0.36, 0.052), Vector2(0.43, 0.050), Vector2(SHIN + 0.02, 0.046), Vector2(SHIN + 0.04, 0.0)], Transform3D.IDENTITY, 20, true)
+	k.lathe([Vector2(0.15, 0.054), Vector2(0.151, 0.067), Vector2(0.24, 0.064), Vector2(0.36, 0.052), Vector2(0.43, 0.050), Vector2(SHIN + 0.02, 0.046), Vector2(SHIN + 0.04, 0.0)].map(at), Transform3D.IDENTITY, 24, true)
 	for y: float in [0.20, 0.27, 0.34]:
 		k.use(RED, 0.4)
-		k.ring(Transform3D(Basis.IDENTITY, Vector3(0, y, 0)), 0.0665 - (y - 0.15) * 0.05, 0.004, 24, 6)
-	out.append(k.node(self, _mat))
+		k.ring(Transform3D(Basis.IDENTITY, Vector3(0, THIGH + y, 0)), 0.0665 - (y - 0.15) * 0.05, 0.004, 24, 6)
+	var out := [k.limb(self, _mat, THIGH, 0.08)]
 	k = Parts.new()               # foot, toes along -z, ankle at the origin
 	k.use(BLACK, 0.55)
 	var rows := []
@@ -456,8 +439,9 @@ func pose(l: Vector3) -> void:
 func _hands() -> void:
 	for a in 2:
 		var s := -1.0 if a == 0 else 1.0
+		# a little below the spokes, thumbs on them; in tight bends the rim slides through
 		var turned := sim.steer * 2.6
-		var at := (PI + 0.30 if s < 0.0 else -0.30) + clampf(turned, -1.35, 1.35) - turned
+		var at := (PI - 0.24 if s < 0.0 else 0.24) + clampf(turned, -0.85, 0.85) - turned
 		var out := Vector3(cos(at), 0.0, sin(at))
 		var grip := wheel.transform * Transform3D(Basis(out, Vector3.UP, out.cross(Vector3.UP)), out * 0.155)
 		if s > 0.0 and _shift > 0.0:
@@ -475,15 +459,13 @@ func _hands() -> void:
 		var shoulder := _body.transform * Vector3(SHOULDER.x * s, SHOULDER.y, SHOULDER.z)
 		# turn the fist around the bar so the wrist is not broken
 		var to_elbow := grip.basis.inverse() * (shoulder.lerp(grip.origin, 0.4) + Vector3(0.10 * s, -0.12, 0) - grip.origin)
-		var lean := clampf(atan2(to_elbow.x, to_elbow.y) * 0.5, -0.5, 0.5)
+		var lean := clampf(atan2(to_elbow.x, to_elbow.y) * 0.6, -0.6, 0.6)
 		grip.basis = grip.basis * Basis(Vector3.BACK, -lean)
-		var wrist := grip * WRIST
-		var elbow := _joint(shoulder, wrist, UPPER, FORE, Vector3(0.70 * s, -1.0, 0.10))
-		var arm: Array = _arms[a]
-		arm[0].transform = _bone(shoulder, elbow, UPPER)
-		arm[1].position = elbow
-		arm[2].transform = _bone(elbow, wrist, FORE)
-		arm[3].transform = grip
+		var wrist := grip * (WRIST + Vector3(0, 0, SKEW * WRIST.y * s))
+		# elbows hang; the left one has to stay inside the cage
+		var elbow := _joint(shoulder, wrist, UPPER, FORE, Vector3(0.22 if s < 0.0 else 0.30, -1.0, 0.0))
+		_bend(_arms[a][0], shoulder, elbow, wrist, UPPER, FORE)
+		_arms[a][1].transform = grip
 
 
 ## From the wheel to somewhere else in an arc.
@@ -502,14 +484,12 @@ func _feet() -> void:
 		var x: float = -0.30 if a == 0 else lerpf(-0.12, -0.21, smoothstep(0.0, 1.0, _foot))
 		var press: float = _press[0] if a == 0 else maxf(_press[2] * (1.0 - _foot), _press[1] * _foot)
 		var lift := 0.035 * sin(_foot * PI) if a == 1 else 0.0
-		var ankle := Vector3(x, 0.115 + lift, -0.640 - 0.022 * press + lift)
+		var ankle := Vector3(x, 0.115 + lift, -0.665 - 0.022 * press + lift)
 		var hip := HIP + Vector3(0.085 * s, 0.055, -0.03)
 		var knee := _joint(hip, ankle, THIGH, SHIN, Vector3(0.42 * s, 1.0, 0.0))
 		var leg: Array = _legs[a]
-		leg[0].transform = _bone(hip, knee, THIGH)
-		leg[1].position = knee
-		leg[2].transform = _bone(knee, ankle, SHIN)
-		leg[3].transform = Transform3D(Basis(Vector3.UP, 0.10 * -s) * Basis(Vector3.RIGHT, 0.80 - 0.32 * press), ankle)
+		_bend(leg[0], hip, knee, ankle, THIGH, SHIN)
+		leg[1].transform = Transform3D(Basis(Vector3.UP, 0.10 * -s) * Basis(Vector3.RIGHT, 0.80 - 0.32 * press), ankle)
 
 
 ## Elbow or knee between a and b, bent towards `way`.
@@ -522,11 +502,14 @@ static func _joint(a: Vector3, b: Vector3, l1: float, l2: float, way: Vector3) -
 	return a + dir * along + (way - dir * way.dot(dir)).normalized() * high
 
 
-## A bone of length l drawn from a to b; it stretches a little if the reach is too far.
-static func _bone(a: Vector3, b: Vector3, l: float) -> Transform3D:
-	var t := Parts.along(a, b)
-	t.basis.y *= maxf(a.distance_to(b) / l, 0.6)
-	return t
+## Both halves of a limb share the axis of the joint, so the cloth is not wrung.
+static func _bend(limb: Skeleton3D, a: Vector3, joint: Vector3, b: Vector3, l1: float, l2: float) -> void:
+	var u := (joint - a).normalized()
+	var v := (b - joint).normalized()
+	var axis := u.cross(v)
+	axis = axis.normalized() if axis.length_squared() > 1e-6 else u.cross(Vector3.FORWARD).normalized()
+	limb.set_bone_pose(0, Transform3D(Basis(axis, u * (a.distance_to(joint) / l1), axis.cross(u)), a))
+	limb.set_bone_pose(1, Transform3D(Basis(axis, v * (joint.distance_to(b) / l2), axis.cross(v)), joint))
 
 
 ## Seen with the driver's own eyes the helmet is only a shadow.
@@ -538,5 +521,5 @@ func from_inside(on: bool) -> void:
 ## Where the eyes are, in the world. The direction is where the head would point without
 ## the player's own look around, which comes on top of it.
 func eyes() -> Transform3D:
-	var face := Basis(Vector3.UP, -_gaze.x) * Basis.from_euler(Vector3(_gaze.y * 0.5 - 0.075, 0, _body.rotation.z * 0.5 - sim.steer * 0.06))
+	var face := Basis(Vector3.UP, -_gaze.x) * Basis.from_euler(Vector3(_gaze.y * 0.5 - 0.135, 0, _body.rotation.z * 0.5 - sim.steer * 0.06))
 	return Transform3D(global_basis.orthonormalized() * face, _head.global_transform * EYES)

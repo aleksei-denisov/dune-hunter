@@ -12,6 +12,7 @@ uniform vec3 lit = vec3(0.0);        // light of the lamps of this part
 varying vec3 own;
 varying vec3 car;
 varying vec3 own_n;
+varying vec4 straight;                // sleeves and trouser legs: the place on the cloth, w = 1
 varying vec3 up_n;
 varying vec3 ex;
 varying vec3 ey;
@@ -20,6 +21,7 @@ varying vec3 ez;
 void vertex() {
 	own = VERTEX;
 	own_n = NORMAL;
+	straight = CUSTOM0;
 	car = (to_car * MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	up_n = normalize(MODEL_NORMAL_MATRIX * NORMAL);
 	ex = MODELVIEW_NORMAL_MATRIX[0];
@@ -30,6 +32,9 @@ void vertex() {
 void fragment() {
 	vec3 a = abs(own_n);
 	vec2 q = a.x > a.y && a.x > a.z ? own.zy : (a.y > a.z ? own.xz : own.xy);
+	if (straight.w > 0.5) {
+		q = vec2(atan(straight.x, straight.z) * 0.06, straight.y);
+	}
 	float coarse = texture(grain, q * 0.9).r;
 	float fine = texture(grain, q * 5.0).r;
 	vec3 col = COLOR.rgb;

@@ -117,9 +117,11 @@ func _run() -> void:
 	check(main.camera.position.distance_to(man.eyes().origin) < 0.05, "the camera sits in the driver's eyes")
 	var off := 0.0
 	for a in 2:
-		var fist: Vector3 = main.view._wheel_node.transform.affine_inverse() * man._arms[a][3].position
+		var fist: Vector3 = main.view._wheel_node.transform.affine_inverse() * man._arms[a][1].position
 		off = maxf(off, absf(Vector2(fist.x, fist.z).length() - 0.155) + absf(fist.y))
 	check(off < 0.01, "both hands hold the rim (%.1f mm off)" % (off * 1000.0))
+	var elbow: Vector3 = man._arms[0][0].get_bone_pose(1).origin
+	check(elbow.x > -0.42 + 0.022 + 0.040, "the left elbow stays inside the side rail (%.0f mm)" % (elbow.x * 1000.0))
 	man.goggles = 0.8
 	await tap(KEY_F)
 	await create_timer(1.2).timeout

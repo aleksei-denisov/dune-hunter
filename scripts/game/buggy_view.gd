@@ -333,7 +333,7 @@ func _cockpit() -> void:
 		_cutters.append(cut)
 	for x: float in [-0.30, -0.21, -0.12]:
 		var pedal := Node3D.new()
-		pedal.position = Vector3(x, 0.02, -0.80)
+		pedal.position = Vector3(x, 0.02, -0.825)
 		root.add_child(pedal)
 		m = Parts.new()
 		m.use(ALU, 0.45, 0.85)
@@ -361,9 +361,9 @@ func _cockpit() -> void:
 	# steering wheel and column
 	var column := Parts.new()
 	column.use(BLACK, 0.4, 0.4)
-	column.rod(Vector3(-0.20, 0.40, -0.78), Vector3(-0.20, 0.550, -0.365), 0.017, 14)
+	column.rod(Vector3(-0.178, 0.40, -0.78), Vector3(-0.178, 0.546, -0.290), 0.017, 14)
 	column.node(root, _mat)
-	_wheel_node.position = Vector3(-0.20, 0.56, -0.345)
+	_wheel_node.position = Vector3(-0.178, 0.555, -0.265)
 	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - 0.32)      # y points at the driver
 	root.add_child(_wheel_node)
 	var w := Parts.new()
