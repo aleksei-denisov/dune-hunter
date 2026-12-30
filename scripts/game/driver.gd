@@ -544,8 +544,10 @@ func live(dt: float, raised: float, mud := 0.0, splash := 0.0) -> void:
 		if wiping >= 1.0:
 			wiping = -1.0
 		if before < 0.74 and (wiping >= 0.74 or wiping < 0.0):          # the glove is off the lens
-			goggles *= 0.62                    # the glove takes a part and smears the rest
-			clods *= 0.55
+			# the glove takes a part and smears the rest; on a wet lens it mostly smears
+			var wet := clampf(maxf(Look.rain * 0.75, water * 1.5), 0.0, 1.0)
+			goggles *= lerpf(0.62, 0.80, wet)
+			clods *= lerpf(0.55, 0.74, wet)
 	_wipe = smoothstep(0.0, 0.25, wiping) * (1.0 - smoothstep(0.73, 1.0, wiping)) if wiping >= 0.0 else 0.0
 	_wind(dt)
 

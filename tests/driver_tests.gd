@@ -69,6 +69,7 @@ func _go() -> void:
 	var fast := _dirt(man, sim, 25.0)
 	check(slow.y > fast.y * 2.0 and fast.x > slow.x, "lumps %.2f at 7 km/h and %.2f at 90, dust %.2f and %.2f" % [slow.y, fast.y, slow.x, fast.x])
 	_lumps(sim, view)
+	_wet_wipe(man)
 	_rain(man, view, sim)
 	_scales()
 	_winding(man, sim, view)
@@ -85,6 +86,21 @@ func _dirt(man: Driver, sim: BuggySim, speed: float) -> Vector2:
 		man.live(1.0 / 60.0, 1.0)
 	sim.vel = Vector3.ZERO
 	return Vector2(man.goggles, man.clods)
+
+
+## Wiping with water on the lens takes less dirt off than wiping it dry, but some.
+func _wet_wipe(man: Driver) -> void:
+	var left := []
+	for gush in [0.0, 1.0]:
+		man.goggles = 0.8
+		man.clods = 0.8
+		man.wipe()
+		for i in 90:
+			man.water = gush
+			man.live(1.0 / 60.0, 0.0)
+		left.append(man.clods)
+	man.water = 0.0
+	check(left[1] > left[0] * 1.15 and left[1] < 0.7, "a wet lens smears more (%.2f of 0.8 left, dry %.2f)" % [left[1], left[0]])
 
 
 ## Mud and water from the wheels: how much of both reaches the visor.

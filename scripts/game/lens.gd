@@ -24,6 +24,7 @@ var _rest_lumps := 0.0
 var _front := 2.0             # 0 .. 1, the glove has come from the right edge to here
 var _strokes := 0
 var _wash := 0.0
+var _wet := 0.0               # how wet the glass is
 var _dice := RandomNumberGenerator.new()
 
 
@@ -78,6 +79,7 @@ func update(dt: float, film: float, lumps: float, front: float, quick: float, co
 	while _rest_lumps >= 1.0 and _new.size() < SPLATS:
 		_rest_lumps -= 1.0
 		_coarse(quick, color)
+	_wet = clampf(maxf(rain * 0.75, water * 1.5), 0.0, 1.0)
 	if front < 1.5:
 		if _front > 1.5:
 			_strokes += 1
@@ -106,6 +108,7 @@ func _turn_over(from: float, to: float, keep: float) -> void:
 	m.set_shader_parameter("to", to)
 	m.set_shader_parameter("stroke", float(_strokes % 17))
 	m.set_shader_parameter("keep", keep)
+	m.set_shader_parameter("wet", _wet)
 	_wipers[_now].show()
 	_draw(SubViewport.CLEAR_MODE_ONCE)
 
