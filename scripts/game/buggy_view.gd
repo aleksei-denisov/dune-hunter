@@ -876,7 +876,7 @@ func draw(f: float) -> void:
 		local.y += sim.ext[i] - lerpf(_prev_ext[i], sim.ext[i], f)
 		local.y -= 0.20 * _lift
 		_hubs[i].position = local
-		_hubs[i].rotation = Vector3(0, -(sim.steer if i < 2 else 0.0) - harm.aim(i), -harm.camber[i])
+		_hubs[i].rotation = Vector3(0, -(sim.rack if i < 2 else 0.0) - harm.aim(i), -harm.camber[i])
 		_spinners[i].basis = Basis(Vector3.RIGHT, -sim.spin_angle[i]) * Basis(Vector3.UP, 0.075 * harm.rim[i])
 		_soften(i)
 		var side := 1.0 if i % 2 == 1 else -1.0
@@ -901,7 +901,7 @@ func draw(f: float) -> void:
 			inner = from + Vector3(side * 0.17, -0.11, 0).rotated(Vector3(side, 0, 0), fmod(sim.turning[i] * 0.02, 0.5))
 		_stretch(n.drive, from, inner)
 		if i < 2:
-			var arm := Vector3(0, 0.0, 0.11).rotated(Vector3.UP, -sim.steer)
+			var arm := Vector3(0, 0.0, 0.11).rotated(Vector3.UP, -sim.rack)
 			_stretch(n.tie, Vector3(side * 0.20 + sim.steer * 0.10, y0 + 0.14, local.z + 0.12), local - Vector3(side * 0.13, 0, 0) + arm)
 	to_car = Transform3D(Basis.IDENTITY, Vector3(0, -y0, 0)) * transform.affine_inverse()
 	_mat.set_shader_parameter("to_car", to_car)
@@ -1100,13 +1100,14 @@ func _break(dt: float) -> void:
 	_stand_it()
 	wreck.live(dt, not on_show)
 	if _known != harm.serial:
+		var first := _known < 0          # broken since the last ride: nothing flies now
 		_known = harm.serial
 		for name_ in _parts:
 			if harm.lost.has(name_) != _off.has(name_):
-				_take(name_, harm.lost.has(name_))
+				_take(name_, harm.lost.has(name_), first)
 		for i in 4:
 			var is_now := harm.foot[i]
-			if is_now > _feet[i] and not on_show:
+			if is_now > _feet[i] and not on_show and not first:
 				var side := 1.0 if i % 2 == 1 else -1.0
 				if is_now == Damage.NONE:
 					wreck.throw_off([_rims[i], _tyres[i]] if _feet[i] == Damage.WHOLE else [_rims[i]], sim.p.radius_front if i < 2 else sim.p.radius_rear, true, sim.basis.x * side * 2.0)
@@ -1130,10 +1131,10 @@ func _break(dt: float) -> void:
 	wreck.sparks(global_transform * at, sim.harm.scraped if sim.harm else 0.0)
 
 
-func _take(name_: String, away: bool) -> void:
+func _take(name_: String, away: bool, quietly := false) -> void:
 	if away:
 		_off[name_] = true
-		if not on_show:
+		if not on_show and not quietly:
 			wreck.throw_off(_parts[name_].filter(func(n): return n.visible), 0.06)
 	else:
 		_off.erase(name_)

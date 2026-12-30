@@ -100,6 +100,10 @@ var crush := PackedFloat64Array([0, 0, 0, 0])     # m the tyre was pressed in
 var slam := PackedFloat64Array([0, 0, 0, 0])      # m/s into the bump stop
 var twist := PackedFloat64Array([0, 0, 0, 0])     # Nm through the half shaft
 var knock := PackedFloat64Array()                 # m/s with which each point of the frame hit the ground
+var rubbed := PackedFloat64Array([0, 0, 0, 0])    # J into each brake disc in this tick
+var burnt := 0.0              # J into the slipping clutch in this tick
+var carried := 0.0            # Nm, the most the gearbox had to take, at its input
+var rack := 0.0               # rad the front wheels are turned: steer, less the play in worn rods
 var turning := PackedFloat64Array([0, 0, 0, 0])   # rad/s of the shaft at the gearbox: that of the wheel, until it breaks
 var gap := PackedFloat64Array([0, 0, 0, 0])       # m from the hub to what carries the tyre
 var _plane_p := PackedVector3Array()
@@ -261,6 +265,7 @@ func place(x: float, z: float, heading: float, drop := 0.0) -> void:
 	boost = 0.0
 	throttle = 0.0
 	steer = 0.0
+	rack = 0.0
 	_shift_timer = 0.0
 	air_time = 0.0
 	_measure()
@@ -384,6 +389,11 @@ func shifting() -> bool:
 	return _shift_timer > 0.0
 
 
+## The gear jumps out and has to be put in again.
+func drop_gear() -> void:
+	_shift_timer = maxf(_shift_timer, 0.55)
+
+
 func set_reverse(on: bool) -> bool:
 	if on == (gear < 0):
 		return true
@@ -491,12 +501,18 @@ func step(dt: float, throttle_in: float, brake_in: float, steer_in: float) -> vo
 	var h := dt / SUBSTEPS
 	frame_contact = 0.0
 	bottomed = 0.0
-	for a in [jolt, kick, crush, slam, twist, knock]:
+	burnt = 0.0
+	carried = 0.0
+	var play := harm.play if harm else 0.0
+	rack = clampf(rack, steer - play, steer + play) if play > 0.0 else steer
+	for a in [jolt, kick, crush, slam, twist, knock, rubbed]:
 		a.fill(0.0)
 	for k in SUBSTEPS:
 		_substep(h)
 	_telemetry(dt)
 	if harm:
+		if gear != 0 and not shifting():
+			carried = (twist[0] + twist[1] + twist[2] + twist[3]) / maxf(absf(_gear_ratio()), 0.1)
 		harm.live(self, dt)
 
 
@@ -604,7 +620,7 @@ func _substep(h: float) -> void:
 	var axle_w := PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
 	var dist := PackedFloat64Array([0, 0, 0, 0])
 	var vl := PackedFloat64Array([0, 0, 0, 0])
-	var steered := right.rotated(up, -steer)
+	var steered := right.rotated(up, -rack)
 	for i in 4:
 		var n := _plane_n[i]
 		var r := basis * _hub_local(i)
@@ -691,6 +707,16 @@ func _substep(h: float) -> void:
 			rpm = 0.0
 			engine_torque = 0.0
 			extra_inertia = 0.0
+		if clutch_slipping:
+			burnt += maxf(engine_torque, 0.0) * maxf(rpm - input_rpm, 0.0) * TAU / 60.0 * h
+		var holds := harm.holds() * p.max_torque * p.boost_factor(boost)
+		if engine_torque > holds and gear != 0:        # a worn clutch lets the engine run away
+			var over := 1.0 - holds / engine_torque
+			engine_torque = holds
+			extra_inertia = 0.0
+			var races := minf(4500.0 * over, maxf(p.redline - rpm, 0.0))
+			rpm += races
+			burnt += holds * races * TAU / 60.0 * h
 	var axle_torque := engine_torque * ratio * p.drivetrain_eff
 
 	# --- wheel spin: drive, brakes and tyre, implicit so it is stable at any speed ---
@@ -706,9 +732,9 @@ func _substep(h: float) -> void:
 				abs_mod[i] = minf(abs_mod[i] + h * 7.0, 1.0)
 		else:
 			abs_mod[i] = 1.0
-		var t_brake := pedal * abs_mod[i]
+		var t_brake := pedal * abs_mod[i] * (harm.bite(i) if harm else 1.0)
 		if i >= 2:
-			t_brake += handbrake * p.brake_force * radius[i] * 0.5
+			t_brake += handbrake * p.brake_force * radius[i] * 0.5 * (harm.fade(i) if harm else 1.0)
 		var cut := harm != null and harm.is_cut(i)            # nothing reaches this wheel any more
 		var inertia := _inertia[i] + (extra_inertia if _driven(i) and not cut else 0.0)
 		var vden := maxf(absf(vl[i]), V_MIN)
@@ -720,6 +746,7 @@ func _substep(h: float) -> void:
 		var w_free := (inertia * w0 + h * ((0.0 if cut else axle_torque * share) - radius[i] * f0 + radius[i] * slope * w0)) / (inertia + h * radius[i] * slope)
 		var dw := t_brake * h / inertia
 		omega[i] = 0.0 if absf(w_free) <= dw else w_free - signf(w_free) * dw
+		rubbed[i] += minf(t_brake * h, absf(w_free) * inertia) * absf(w_free + omega[i]) * 0.5
 		if cut and _driven(i):
 			turning[i] += h * (axle_torque * share - 1.5 * turning[i]) / (STUB + extra_inertia)
 		else:
@@ -854,7 +881,7 @@ func _stand(near: PackedFloat64Array) -> void:
 		if steep < 0.35:
 			continue
 		var r := basis * _hub_local(i)
-		var axle := basis.x.rotated(up, -steer) if i < 2 else basis.x
+		var axle := basis.x.rotated(up, -rack) if i < 2 else basis.x
 		var lean := n.dot(axle)
 		var deep := radius[i] * sqrt(maxf(1.0 - lean * lean, 0.0)) - flat - (pos + r - _plane_p[i]).dot(n) - sink[i]
 		if deep <= 0.0:

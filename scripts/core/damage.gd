@@ -30,6 +30,11 @@ const FRAME_SPAN := 9.0
 const HOT := 150.0             # °C of the oil, the lamp comes on
 const SEIZES := 178.0
 const DENTS := 8
+const DISC := 2300.0           # J per degree of a brake disc
+const FADES := 380.0           # °C of the disc
+const PLATE := 4200.0          # J per degree of the clutch
+const CHARS := 280.0           # °C of the clutch
+const BOX := 1.9               # times the engine's torque, more hurts the teeth
 
 ## A dent: what lies around `at` is pushed by `push`.
 class Dent extends RefCounted:
@@ -62,6 +67,15 @@ var heat := 80.0              # °C
 var engine := 1.0             # 0 = seized
 
 # --- body ---
+var disc := PackedFloat64Array([25, 25, 25, 25])  # °C
+var fluid := PackedFloat64Array([1, 1])           # in the brake lines, front and rear
+var bleeds := PackedFloat64Array([0, 0])          # of it lost per second
+var plate := 60.0              # °C of the clutch
+var lining := 1.0              # what is left of it
+var cogs := PackedFloat64Array([1, 1, 1, 1, 1, 1, 1, 1])   # teeth of each gear, 0 = reverse
+var play := 0.0                # rad in the steering
+var _slips := 0.0              # s until a worn gear jumps out again
+
 var dents: Array[Dent] = []
 var lost := {}                # parts that have come off: lamp_l, lamp_r, bar, plate_l, plate_r, bumper, flag
 var loose := {}               # how much each of them has had
@@ -86,14 +100,62 @@ func _init(how := REAL) -> void:
 
 func copy() -> Damage:
 	var d := Damage.new(level)
-	for k in ["arm", "toe", "camber", "shock", "weeps", "air", "hole", "tread", "rim", "foot", "shaft"]:
+	for k in ["arm", "toe", "camber", "shock", "weeps", "air", "hole", "tread", "rim", "foot", "shaft", "disc", "fluid", "bleeds", "cogs"]:
 		d.set(k, get(k).duplicate())
-	for k in ["oil", "drip", "fan", "heat", "engine", "visor"]:
+	for k in ["oil", "drip", "fan", "heat", "engine", "visor", "plate", "lining", "play"]:
 		d.set(k, get(k))
 	d.dents = dents.duplicate()
 	d.lost = lost.duplicate()
 	d.frozen = true
 	return d
+
+
+const KEPT := ["arm", "toe", "camber", "shock", "weeps", "air", "hole", "tread", "rim", "foot", "shaft", "fluid", "bleeds", "cogs"]
+const KEPT_ALSO := ["oil", "drip", "fan", "engine", "visor", "lining", "play"]
+
+
+## Everything that is broken, for the next ride. Heat is not kept, it cools overnight.
+func pack() -> Dictionary:
+	var d := {"dents": dents.map(func(q): return [q.at, q.push, q.wide]), "lost": lost.keys()}
+	for k in KEPT + KEPT_ALSO:
+		d[k] = get(k)
+	return d
+
+
+## From a file, so nothing in it is taken on trust. Afterwards BuggySim.rebuild().
+func unpack(d: Dictionary) -> void:
+	for k in KEPT:
+		var now = get(k)
+		var was = d.get(k)
+		if typeof(was) == typeof(now) and was.size() == now.size():
+			var fine := true
+			for x in was:
+				fine = fine and is_finite(x) and absf(x) <= 2.0
+			if fine:
+				set(k, was.duplicate())
+	for k in KEPT_ALSO:
+		if d.get(k) is float and is_finite(d[k]):
+			set(k, clampf(d[k], 0.0, 1.0))
+	play = minf(play, 0.06)
+	for i in 4:
+		foot[i] = clampi(foot[i], WHOLE, NONE)
+	dents.clear()
+	var old = d.get("dents")
+	if old is Array:
+		for q in old.slice(0, DENTS):
+			if q is Array and q.size() == 3 and q[0] is Vector3 and q[1] is Vector3 and q[2] is float and q[0].is_finite() and q[1].is_finite():
+				var n := Dent.new()
+				n.at = q[0]
+				n.push = q[1].limit_length(0.15)
+				n.wide = clampf(q[2], 0.1, 1.0)
+				dents.append(n)
+	lost.clear()
+	var gone = d.get("lost")
+	if gone is Array:
+		for k in gone:
+			if k in ["lamp_l", "lamp_r", "bar", "plate_l", "plate_r", "bumper", "flag"]:
+				lost[k] = true
+	serial += 1
 
 
 # --- what it does to the drive --------------------------------------------------
@@ -131,6 +193,21 @@ func aim(i: int) -> float:
 
 func is_cut(i: int) -> bool:
 	return shaft[i] <= 0.0
+
+
+## Hot discs hold less.
+func fade(i: int) -> float:
+	return lerpf(1.0, 0.45, smoothstep(FADES, FADES + 270.0, disc[i]))
+
+
+## What the pedal still does to a wheel.
+func bite(i: int) -> float:
+	return fade(i) * smoothstep(0.25, 0.75, fluid[i / 2])
+
+
+## Torque the clutch carries, as a share of the engine's best.
+func holds() -> float:
+	return 1.6 * lerpf(0.15, 1.0, smoothstep(0.0, 0.7, lining)) * lerpf(1.0, 0.6, smoothstep(CHARS, CHARS + 220.0, plate))
 
 
 func is_dead() -> bool:
@@ -184,6 +261,46 @@ func live(car: BuggySim, dt: float) -> void:
 		if foot[i] != WHOLE and car.grounded(i):
 			scraped = maxf(scraped, _hard(car, i) * smoothstep(1.0, 12.0, fast))
 	_body(car, dt, spare)
+	_brakes(car, dt)
+	_gears(car, dt, spare)
+
+
+func _brakes(car: BuggySim, dt: float) -> void:
+	var cool := 1.0 - exp(-dt / lerpf(170.0, 55.0, smoothstep(0.0, 25.0, car.speed())))
+	var top := 0.0
+	for i in 4:
+		disc[i] = lerpf(disc[i], 25.0, cool) + car.rubbed[i] / DISC
+		top = maxf(top, disc[i])
+	if top > FADES + 60.0:
+		_say("fade", "Тормоза перегрелись: дай им остыть")
+	elif top < FADES - 100.0:
+		_told.erase("fade")
+	for a in 2:
+		if bleeds[a] > 0.0 and fluid[a] > 0.0:       # every push of the pedal pumps more out
+			fluid[a] = maxf(fluid[a] - bleeds[a] * dt * (0.15 + car.brake), 0.0)
+			if fluid[a] < 0.6:
+				_say("line%d" % a, "Педаль проваливается: %s тормоза" % ["передние", "задние"][a])
+
+
+func _gears(car: BuggySim, dt: float, spare: float) -> void:
+	plate = lerpf(plate, 60.0, 1.0 - exp(-dt / 45.0)) + car.burnt / PLATE
+	if plate > CHARS:
+		lining = maxf(lining - (plate - CHARS) / 9000.0 * dt / spare, 0.0 if level == REAL else 0.5)
+		_say("clutch", "Сцепление горит: отпусти газ")
+	elif plate < CHARS - 80.0:
+		_told.erase("clutch")
+	if car.gear == 0:
+		return
+	var g := clampi(car.gear, 0, cogs.size() - 1)
+	var over := car.carried / (car.p.max_torque * car.p.boost_factor(car.boost) * BOX * spare) - 1.0
+	if over > 0.0:
+		cogs[g] = maxf(cogs[g] - dt * 4.0 * over, 0.0 if level == REAL else 0.4)
+	_slips -= dt
+	if cogs[g] < 0.4 and car.throttle > 0.5 and _slips <= 0.0 and not car.shifting():
+		_slips = 2.0 + 14.0 * cogs[g]
+		car.drop_gear()
+		bang = maxf(bang, 0.3)
+		_say("gear%d" % g, "Выбивает передачу: %s" % ("задняя" if g == 0 else str(g)))
 
 
 ## 1 on rock and asphalt, less where the ground gives.
@@ -255,6 +372,12 @@ func strain(car: BuggySim, i: int, by: float, from_front := true) -> void:
 	camber[i] = clampf(camber[i] - out * by * 0.42, -0.34, 0.34)
 	rim[i] = minf(rim[i] + 0.5 * by, 1.0)
 	serial += 1
+	if i < 2:
+		play = minf(play + 0.05 * by, 0.05)
+		if play > 0.012:
+			_say("play", "Люфт в руле")
+	if arm[i] > 0.6:                 # the hose tears with it
+		bleeds[i / 2] = maxf(bleeds[i / 2], 0.25)
 	if arm[i] > 0.10:
 		_say("arm%d" % i, "Погнут рычаг: %s" % WHEELS[i])
 	if arm[i] >= 1.0:
@@ -388,9 +511,9 @@ func is_whole() -> bool:
 func jobs() -> Array[String]:
 	var out: Array[String] = []
 	for i in 4:
-		if foot[i] != WHOLE or air[i] < 0.99 or hole[i] > 0.0 or arm[i] > 0.01 or rim[i] > 0.02 or shock[i] < 0.98 or weeps[i] > 0.0 or shaft[i] < 0.9:
+		if foot[i] != WHOLE or air[i] < 0.99 or hole[i] > 0.0 or arm[i] > 0.01 or rim[i] > 0.02 or shock[i] < 0.98 or weeps[i] > 0.0 or shaft[i] < 0.9 or (i % 2 == 0 and (fluid[i / 2] < 0.98 or bleeds[i / 2] > 0.0)) or (i == 0 and play > 0.002):
 			out.append("wheel%d" % i)
-	if oil < 0.97 or drip > 0.0 or fan < 0.98 or engine < 0.98:
+	if oil < 0.97 or drip > 0.0 or fan < 0.98 or engine < 0.98 or lining < 0.98 or cogs != _whole_cogs():
 		out.append("engine")
 	if not dents.is_empty() or not lost.is_empty() or visor > 0.0:
 		out.append("body")
@@ -406,6 +529,14 @@ func mend(job: String) -> void:
 		for a in [shock, air, tread, shaft]:
 			a[i] = 1.0
 		foot[i] = WHOLE
+		disc[i] = 25.0
+		if i % 2 == 0:
+			fluid[i / 2] = 1.0
+			bleeds[i / 2] = 0.0
+			_told.erase("line%d" % (i / 2))
+		if i == 0:
+			play = 0.0
+			_told.erase("play")
 		for k in ["arm", "shock", "tyre", "bare", "off", "shaft"]:
 			_told.erase("%s%d" % [k, i])
 	elif job == "engine":
@@ -414,7 +545,12 @@ func mend(job: String) -> void:
 		fan = 1.0
 		engine = 1.0
 		heat = minf(heat, 90.0)
-		for k in ["oil", "hot", "dead"]:
+		plate = 60.0
+		lining = 1.0
+		cogs = _whole_cogs()
+		for g in cogs.size():
+			_told.erase("gear%d" % g)
+		for k in ["oil", "hot", "dead", "clutch"]:
 			_told.erase(k)
 	else:
 		dents.clear()
@@ -424,6 +560,17 @@ func mend(job: String) -> void:
 		loose.clear()
 		visor = 0.0
 	serial += 1
+
+
+## A little wear is not worth a new gearbox.
+func _whole_cogs() -> PackedFloat64Array:
+	var a := PackedFloat64Array()
+	a.resize(8)
+	a.fill(1.0)
+	for g in 8:
+		if cogs[g] > 0.9 and cogs[g] < 1.0:
+			a[g] = cogs[g]
+	return a
 
 
 func mend_all() -> void:
@@ -460,6 +607,16 @@ func report() -> Array:
 		out.append(["мотор изношен, %d%%" % roundi(engine * 100.0), 1.0 - engine, -1])
 	if drip > 0.0 or oil < 0.95:
 		out.append(["масла %d%%" % roundi(oil * 100.0), 1.0 - 0.8 * oil, -1])
+	if lining < 0.95:
+		out.append(["сцепление %d%%" % roundi(lining * 100.0), 1.0 - lining, -1])
+	for g in cogs.size():
+		if cogs[g] < 0.7:
+			out.append([("задняя передача" if g == 0 else "%d-я передача" % g) + (" вылетает" if cogs[g] < 0.4 else " шумит"), 1.0 - cogs[g], -1])
+	for a in 2:
+		if fluid[a] < 0.98 or bleeds[a] > 0.0:
+			out.append([["передние", "задние"][a] + " тормоза текут", 0.9, -1])
+	if play > 0.008:
+		out.append(["люфт руля", play * 20.0, -1])
 	if fan < 0.95:
 		out.append(["обдув %d%%" % roundi(fan * 100.0), 1.0 - fan, -1])
 	if visor > 0.05:

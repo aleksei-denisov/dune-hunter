@@ -87,6 +87,10 @@ func _ready() -> void:
 		if _kept.get_value("window", "full", false):
 			_fill_screen(true)
 	sim.harm.level = int(OS.get_environment("DH_HARM")) if _auto else clampi(int(_kept.get_value("damage", "level", Damage.REAL)), 0, 2)
+	var broken = _kept.get_value("damage", "state", {})
+	if not _auto and sim.harm.level != Damage.OFF and broken is Dictionary:
+		sim.harm.unpack(broken)
+		sim.rebuild()
 	picture.mode = int(OS.get_environment("DH_PIC")) if _auto else int(_kept.get_value("picture", "mode", 0))
 	picture.fixed = _auto and OS.get_environment("DH_PACE") == ""
 	picture.hour = float(OS.get_environment("DH_HOUR")) if OS.get_environment("DH_HOUR") != "" else float(_kept.get_value("sky", "hour", Look.AFTERNOON))
@@ -767,5 +771,8 @@ func _exit_tree() -> void:
 	if not _auto and (picture.roams or picture.pace_of_day > 0):
 		_kept.set_value("sky", "hour", picture.hour)
 		_kept.set_value("sky", "weather", picture.weather)
+		_kept.save(picture_file)
+	if not _auto:
+		_kept.set_value("damage", "state", sim.harm.pack())
 		_kept.save(picture_file)
 	relief.finish()

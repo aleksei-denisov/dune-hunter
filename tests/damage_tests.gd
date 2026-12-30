@@ -1,5 +1,5 @@
 extends SceneTree
-## What breaks, when, and what it does to the driving. One group: add  -- blows | drive | engine | levels
+## What breaks, when, and what it does to the driving. One group: add  -- blows | drive | engine | levels | wear
 ##   godot --headless --path . --script res://tests/damage_tests.gd
 
 const DT := 1.0 / 120.0
@@ -7,7 +7,7 @@ var failures := 0
 
 
 func _init() -> void:
-	var groups := {"blows": _blows, "drive": _drive, "engine": _engine, "levels": _levels}
+	var groups := {"blows": _blows, "drive": _drive, "engine": _engine, "levels": _levels, "wear": _wear}
 	var asked := OS.get_cmdline_user_args()
 	for name in groups:
 		if asked.is_empty() or name in asked:
@@ -168,6 +168,72 @@ func _engine() -> void:
 	s = car()
 	run(s, 120.0, 1.0)
 	check(s.harm.is_whole(), "a whole engine stands two minutes of full gas (%.0f degrees)" % s.harm.heat)
+
+
+func stop_from(s: BuggySim, v: float) -> float:
+	s.place(0, 0, 0)
+	s.roll_at(v)
+	var t := 0.0
+	while s.speed() > 1.0 and t < 25.0:
+		s.step(DT, 0.0, 1.0, 0.0)
+		t += DT
+	return t
+
+
+func _wear() -> void:
+	print("Brakes, clutch, gearbox, steering, and the next ride")
+	var s := car()
+	var cold := stop_from(s, 27.0)
+	check(s.harm.disc[0] > 60.0 and s.harm.disc[0] < 250.0, "one hard stop warms the front discs to %.0f degrees" % s.harm.disc[0])
+	s.harm.disc.fill(700.0)
+	var hot := stop_from(s, 27.0)
+	check(hot > cold * 1.2, "red hot brakes need %.1f s instead of %.1f" % [hot, cold])
+	run(s, 240.0)
+	check(s.harm.disc[0] < 250.0 and s.harm.is_whole(), "standing still they cool down, nothing has to be repaired")
+	s = car()
+	s.harm.strain(s, 1, 0.7)
+	for n in 6:
+		stop_from(s, 15.0)
+	check(s.harm.fluid[0] < 0.25 and s.harm.fluid[1] == 1.0 and s.harm.bite(0) == 0.0, "a torn hose empties the front circuit only")
+	s = car()
+	run(s, 60.0, 1.0)
+	check(s.harm.lining == 1.0, "full gas on the road does not touch the clutch")
+	run(s, 100.0, 1.0, 1.0)
+	check(s.harm.lining < 0.8 and s.harm.plate > Damage.CHARS, "held on the brake with full gas it burns (%.0f%% left)" % (s.harm.lining * 100.0))
+	s = car()
+	s.harm.lining = 0.0
+	run(s, 6.0, 1.0)
+	var weak := s.speed()
+	s = car()
+	run(s, 6.0, 1.0)
+	check(weak < 0.7 * s.speed() and weak > 1.0, "a burnt one hardly pulls: %.0f km/h instead of %.0f" % [weak * 3.6, s.speed() * 3.6])
+	s = car()
+	s.harm.cogs.fill(0.2)
+	run(s, 6.0, 1.0)
+	check(s.harm.news.any(func(t): return t.begins_with("Выбивает")) and s.speed() > 5.0, "worn gears jump out, but it drives")
+	s = car()
+	s.harm.play = 0.04
+	s.step(DT, 0.0, 0.0, 0.03)
+	for i in 60:
+		s.step(DT, 0.0, 0.0, 0.03)
+	check(s.rack == 0.0 and s.steer > 0.02, "in the play of the rods the steering does nothing")
+	s = hit(2.0, 34.0)
+	var file := ConfigFile.new()
+	file.parse(_written(s.harm.pack()))
+	var next := car()
+	next.harm.unpack(file.get_value("damage", "state"))
+	next.rebuild()
+	# as text: writing rounds the last digit
+	check(str(next.harm.report()) == str(s.harm.report()) and next.radius == s.radius, "written to the file and read again it is just as broken")
+	next = car()
+	next.harm.unpack({"arm": "x", "foot": PackedInt32Array([9]), "dents": [1, [2]], "oil": NAN, "lost": 5, "air": PackedFloat64Array([NAN, 1, 1, 1])})
+	check(next.harm.is_whole(), "nonsense in the file breaks nothing")
+
+
+func _written(state: Dictionary) -> String:
+	var file := ConfigFile.new()
+	file.set_value("damage", "state", state)
+	return file.encode_to_text()
 
 
 func _levels() -> void:
