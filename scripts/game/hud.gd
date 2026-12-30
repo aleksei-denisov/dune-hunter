@@ -23,6 +23,9 @@ func _init(car: BuggySim) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
+var clean := false            # in the cabin the real gauges do the work
+
+
 func enter(name_: String) -> void:
 	if name_ != region:
 		region = name_
@@ -49,6 +52,12 @@ func _text(at: Vector2, s: String, size_px := 16, c := Color.WHITE, align := HOR
 func _draw() -> void:
 	var w := size.x
 	var h := size.y
+	if not clean:
+		_instruments(w, h)
+	_messages(w, h)
+
+
+func _instruments(w: float, h: float) -> void:
 	# speed, gear, revs
 	_text(Vector2(w - 250, h - 62), "%d" % roundi(absf(sim.vx) * 3.6), 64, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT, 130)
 	_text(Vector2(w - 112, h - 62), "км/ч", 18)
@@ -62,6 +71,9 @@ func _draw() -> void:
 	_steering(Vector2(w * 0.5, h - 30))
 	var flags := "%s   TC %s   ABS %s   %s" % [sim.p.drivetrain, "вкл" if sim.tc else "выкл", "вкл" if sim.abs_on else "выкл", "РУЧНАЯ" if sim.manual_gears else "АВТОМАТ"]
 	_text(Vector2(w - 330, h - 14), flags, 14, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 302)
+
+
+func _messages(w: float, h: float) -> void:
 	if _region_show > 0.0:
 		_text(Vector2(0, 160), region, 30, Color(1, 1, 1, minf(_region_show, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
 	if _air_show > 0.0:
@@ -69,7 +81,7 @@ func _draw() -> void:
 	if sim.basis.y.y < 0.3 and sim.speed() < 2.0:
 		_text(Vector2(0, h * 0.4), "R — поставить на колёса", 28, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, w)
 	_text(Vector2(20, 30), "Проехали %.2f км   Лучший прыжок %.1f с   Камера: %s   F1 — управление" % [distance / 1000.0, best_air, camera_name], 15)
-	if telemetry:
+	if telemetry and not clean:
 		_wheels(Vector2(24, h - 236))
 	if help > 0.0:
 		_help(minf(help, 1.0))
@@ -136,7 +148,7 @@ func _wheels(at: Vector2) -> void:
 
 
 func _help(a: float) -> void:
-	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера",
+	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера", "В кабине: зажать мышь — осмотреться,", "      F — протереть очки, H — все датчики",
 			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — карта: ближняя, дальняя, выкл", "N — следующая местность", "Геймпад: RT / LT, левый стик, A — ручник"]
 	draw_rect(Rect2(20, 48, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
 	for i in lines.size():

@@ -13,12 +13,18 @@ varying vec3 own;
 varying vec3 car;
 varying vec3 own_n;
 varying vec3 up_n;
+varying vec3 ex;
+varying vec3 ey;
+varying vec3 ez;
 
 void vertex() {
 	own = VERTEX;
 	own_n = NORMAL;
 	car = (to_car * MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	up_n = normalize(MODEL_NORMAL_MATRIX * NORMAL);
+	ex = MODELVIEW_NORMAL_MATRIX[0];
+	ey = MODELVIEW_NORMAL_MATRIX[1];
+	ez = MODELVIEW_NORMAL_MATRIX[2];
 }
 
 void fragment() {
@@ -33,6 +39,21 @@ void fragment() {
 	rough = clamp(rough + (fine - 0.5) * 0.22 + (coarse - 0.5) * 0.15, 0.08, 1.0);
 	col *= 0.93 + 0.14 * coarse;
 
+	// cloth and leather: soft creases, and the weave from close by
+	float cloth = smoothstep(0.58, 0.62, UV.x) * (1.0 - step(0.05, UV.y));
+	float near = cloth * (1.0 - smoothstep(1.5, 5.0, length(VERTEX)));
+	if (near > 0.01) {
+		float e = 0.004;
+		float weave = UV.x > 0.87 ? 1.0 : 0.0;
+		vec2 g = vec2(texture(grain, (q + vec2(e, 0.0)) * vec2(2.6, 1.5)).r - texture(grain, (q - vec2(e, 0.0)) * vec2(2.6, 1.5)).r,
+				texture(grain, (q + vec2(0.0, e)) * vec2(2.6, 1.5)).r - texture(grain, (q - vec2(0.0, e)) * vec2(2.6, 1.5)).r) * 1.7;
+		float close = 1.0 - smoothstep(0.12, 0.45, length(VERTEX));
+		g += vec2(cos(q.x * 4200.0), cos(q.y * 4200.0)) * 0.09 * close * weave;
+		col *= 1.0 - 0.10 * weave * close * (0.5 + 0.5 * sin(q.x * 4200.0) * sin(q.y * 4200.0));
+		vec3 push = a.x > a.y && a.x > a.z ? ez * g.x + ey * g.y : (a.y > a.z ? ex * g.x + ez * g.y : ex * g.x + ey * g.y);
+		NORMAL = normalize(NORMAL - push * near * 0.8);
+	}
+
 	float up = normalize(up_n).y * (FRONT_FACING ? 1.0 : -1.0);
 	float low = 1.0 - smoothstep(-0.05, 0.75, car.y);
 	float back = smoothstep(-1.6, 1.7, car.z);
@@ -40,7 +61,8 @@ void fragment() {
 	float film = clamp(dust * reach * 1.15, 0.0, 1.0);
 	// a thin film first, then patches that cover
 	float cover = film * 0.55 + smoothstep(0.35, 0.85, film * 1.25 + (coarse - 0.5) * 0.9 + (fine - 0.5) * 0.5) * 0.42;
-	cover = clamp(cover, 0.0, 0.94);
+	// cloth and leather take it evenly, as a bloom
+	cover = clamp(mix(cover, film * (0.62 + 0.35 * fine + 0.25 * coarse), cloth), 0.0, 0.94);
 	col = mix(col, dust_color * (0.85 + 0.3 * fine), cover);
 	ALBEDO = col;
 	ROUGHNESS = mix(rough, 0.95, clamp(cover * 1.5, 0.0, 1.0));

@@ -13,7 +13,6 @@ const ALU := Color("c3c6c8")
 const CAST := Color("8d8f90")
 const CHROME := Color("e6e8ea")
 const SPRING := Color("e9b41c")
-const SUIT := Color("24457f")
 const CLOTH := Color("2b2b2f")
 
 var sim: BuggySim
@@ -24,13 +23,16 @@ var _hubs: Array[Node3D] = []
 var _spinners: Array[Node3D] = []
 var _links: Array = []        # per wheel, see _wheel
 var _shell := Node3D.new()    # frame, engine, seats
-var _driver := Node3D.new()
+var driver: Driver
+var grain: Texture2D
+var gauges: Gauges
 var _flag := Node3D.new()
-var _helmet: MeshInstance3D
+var _lever := Node3D.new()           # shifter
+var _cutters: Array[Node3D] = []     # cutting brakes
+var _pedals: Array[Node3D] = []
 var _wheel_node := Node3D.new()      # steering wheel
 var _pulleys: Array[Node3D] = []
 var _engine := Node3D.new()
-var _arms: Array = []
 var _a0 := 1.0                # centre of gravity when the shell was built
 var _floor0 := 0.2
 var _turn := 0.0
@@ -56,6 +58,7 @@ func _init(car: BuggySim) -> void:
 	n.frequency = 0.025
 	n.fractal_octaves = 5
 	tex.noise = n
+	grain = tex
 	_mat.set_shader_parameter("grain", tex)
 	_brake_mat = _mat.duplicate()
 	add_child(_shell)
@@ -228,9 +231,9 @@ func _numbers(root: Node3D) -> void:
 	var plate := Parts.new()
 	plate.use(TRIM, 0.45)
 	for s: float in [-1.0, 1.0]:
-		plate.box(Vector3(0.008, 0.22, 0.26), Vector3(0.455 * s, 0.63, 0.30), 0.003)
-		plate.pipe([Vector3(0.445 * s, 0.52, 0.22), Vector3(0.42 * s, 0.44, 0.22)], 0.006, 0.0, 6)
-		plate.pipe([Vector3(0.445 * s, 0.52, 0.38), Vector3(0.42 * s, 0.44, 0.38)], 0.006, 0.0, 6)
+		plate.box(Vector3(0.008, 0.22, 0.26), Vector3(0.455 * s, 0.63, 0.40), 0.003)
+		plate.pipe([Vector3(0.445 * s, 0.52, 0.32), Vector3(0.42 * s, 0.44, 0.32)], 0.006, 0.0, 6)
+		plate.pipe([Vector3(0.445 * s, 0.52, 0.48), Vector3(0.42 * s, 0.44, 0.48)], 0.006, 0.0, 6)
 		var text := TextMesh.new()
 		text.text = "27"
 		text.font_size = 40
@@ -242,7 +245,7 @@ func _numbers(root: Node3D) -> void:
 		text.material = m
 		var n := MeshInstance3D.new()
 		n.mesh = text
-		n.position = Vector3(0.4605 * s, 0.63, 0.30)
+		n.position = Vector3(0.4605 * s, 0.63, 0.40)
 		n.rotation.y = PI / 2 * s
 		n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(n)
@@ -279,32 +282,68 @@ func _cockpit() -> void:
 	# dashboard with gauges
 	k.use(BLACK, 0.7, 0.1)
 	k.box(Vector3(0.72, 0.17, 0.05), Vector3(0, 0.50, -0.72), 0.02, Basis(Vector3.RIGHT, -0.25))
+	gauges = Gauges.new(sim)
+	root.add_child(gauges)
 	for i in 4:
-		var at := Vector3([-0.29, -0.13, 0.03, 0.13][i], 0.515, -0.690)
-		var r: float = [0.055, 0.055, 0.032, 0.032][i]
+		var at: Vector3 = Gauges.AT[i]
+		var r: float = Gauges.R[i]
 		var xf := Transform3D(Basis(Vector3.RIGHT, PI / 2 - 0.25), at)
-		k.use(CHROME, 0.2, 0.95)
-		k.lathe([Vector2(0.0, r), Vector2(0.014, r), Vector2(0.016, r * 0.93), Vector2(0.010, r * 0.88)], xf, 20)
-		k.use(Color("f3f1e6"), 0.5, 0.0, -0.5)
-		k.lathe([Vector2(0.010, r * 0.88), Vector2(0.010, 0.0)], xf, 20)
-		k.use(Color("d02010"), 0.5, 0.0, -0.5)
-		k.box(Vector3(0.004, 0.003, r * 0.7), xf * Vector3(r * 0.2, 0.013, r * 0.2), 0.001, xf.basis * Basis(Vector3.UP, 0.8 + i))
-	k.use(Color("c02818"), 0.4)
+		k.use(BLACK, 0.35, 0.3)
+		k.lathe([Vector2(-0.010, r * 1.10), Vector2(0.016, r * 1.10), Vector2(0.020, r * 1.05), Vector2(0.018, r * 0.97), Vector2(0.006, r * 0.95)], xf, 32)
+	# switches
 	for i in 4:
-		k.rod(Vector3(0.20 + i * 0.035, 0.475, -0.70), Vector3(0.20 + i * 0.035, 0.480, -0.665), 0.007, 8)
-	# shifter, cutting brake, grab bar, pedals
+		var x := 0.215 + i * 0.030
+		k.use(ALU, 0.35, 0.9)
+		k.rod(Vector3(x, 0.470, -0.705), Vector3(x, 0.4735, -0.688), 0.008, 12)
+		k.pipe([Vector3(x, 0.4735, -0.688), Vector3(x, 0.4735 + (0.012 if i != 2 else -0.004), -0.668)], 0.0032, 0.0, 8)
+	# screws, a grab handle under the edge and the loom behind
+	k.use(CHROME, 0.3, 0.9)
+	for x: float in [-0.345, 0.345]:
+		for y: float in [-0.065, 0.065]:
+			k.rod(Vector3(x, 0.50 + y, -0.72 + y * -0.25 + 0.024), Vector3(x, 0.50 + y + 0.001, -0.72 + y * -0.25 + 0.029), 0.006, 6)
+	k.use(BLACK, 0.7)
+	k.pipe([Vector3(-0.30, 0.45, -0.75), Vector3(-0.10, 0.40, -0.77), Vector3(0.06, 0.30, -0.80), Vector3(0.06, 0.02, -0.70)], 0.010, 0.08, 8)
+	k.pipe([Vector3(0.28, 0.45, -0.75), Vector3(0.12, 0.42, -0.77), Vector3(0.07, 0.30, -0.80), Vector3(0.07, 0.02, -0.72)], 0.007, 0.08, 8)
+	# shifter with its gate and boot, cutting brakes, grab bar, pedals: the moving ones are nodes
+	k.use(ALU, 0.45, 0.8)
+	k.box(Vector3(0.12, 0.012, 0.15), Vector3(-0.005, 0.012, -0.12), 0.004)
+	k.box(Vector3(0.10, 0.05, 0.09), Vector3(0.06, 0.01, 0.10), 0.008)
 	k.use(CHROME, 0.25, 0.95)
-	k.pipe([Vector3(0.0, 0.0, -0.12), Vector3(0.0, 0.18, -0.10), Vector3(-0.02, 0.36, -0.16)], 0.008, 0.05, 8)
-	for s: float in [-1.0, 1.0]:
-		k.pipe([Vector3(0.03 * s + 0.06, 0.02, 0.10), Vector3(0.03 * s + 0.06, 0.30, -0.02)], 0.007, 0.0, 8)
 	k.pipe([Vector3(0.08, 0.60, -0.68), Vector3(0.08, 0.66, -0.56), Vector3(0.32, 0.66, -0.56), Vector3(0.32, 0.60, -0.68)], 0.012, 0.05, 8)
-	k.use(BLACK, 0.5)
-	k.ball(Transform3D(Basis().scaled(Vector3.ONE * 0.026), Vector3(-0.02, 0.375, -0.163)), 12, 8)
+	_lever.position = Vector3(0.0, 0.0, -0.12)
+	root.add_child(_lever)
+	var m := Parts.new()
+	m.use(CHROME, 0.25, 0.95)
+	m.pipe([Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.18, 0.02), Vector3(-0.02, 0.36, -0.04)], 0.008, 0.05, 12)
+	m.use(BLACK, 0.8)
+	m.lathe([Vector2(0.015, 0.052), Vector2(0.030, 0.050), Vector2(0.036, 0.038), Vector2(0.046, 0.040), Vector2(0.052, 0.028), Vector2(0.062, 0.030), Vector2(0.070, 0.016), Vector2(0.090, 0.010)], Transform3D.IDENTITY, 20)
+	m.use(BLACK, 0.25)
+	m.ball(Transform3D(Basis().scaled(Vector3.ONE * 0.026), Vector3(-0.02, 0.375, -0.043)), 20, 14)
+	m.node(_lever, _mat)
 	for s: float in [-1.0, 1.0]:
-		k.rod(Vector3(0.03 * s + 0.06, 0.22, 0.015), Vector3(0.03 * s + 0.06, 0.32, -0.028), 0.014, 10)
-	for i in 3:
-		k.use(ALU, 0.5, 0.8)
-		k.box(Vector3(0.055, 0.08, 0.01), Vector3(-0.30 + i * 0.09, 0.16, -1.02), 0.003, Basis(Vector3.RIGHT, -0.4))
+		var cut := Node3D.new()
+		cut.position = Vector3(0.03 * s + 0.06, 0.02, 0.10)
+		root.add_child(cut)
+		m = Parts.new()
+		m.use(CHROME, 0.25, 0.95)
+		m.pipe([Vector3.ZERO, Vector3(0, 0.29, -0.12)], 0.007, 0.0, 10)
+		m.use(BLACK, 0.7)
+		m.rod(Vector3(0, 0.20, -0.083), Vector3(0, 0.31, -0.128), 0.013, 14)
+		m.node(cut, _mat)
+		_cutters.append(cut)
+	for x: float in [-0.30, -0.21, -0.12]:
+		var pedal := Node3D.new()
+		pedal.position = Vector3(x, 0.02, -0.80)
+		root.add_child(pedal)
+		m = Parts.new()
+		m.use(ALU, 0.45, 0.85)
+		m.rod(Vector3(0, 0, 0), Vector3(0, 0.12, -0.015), 0.008, 10)
+		m.box(Vector3(0.060, 0.088, 0.008), Vector3(0, 0.155, 0.0), 0.003, Basis(Vector3.RIGHT, -0.62))
+		m.use(BLACK, 0.9)
+		for i in 4:
+			m.box(Vector3(0.050, 0.008, 0.005), Vector3(0, 0.155, 0.0) + Basis(Vector3.RIGHT, -0.62) * Vector3(0, -0.030 + i * 0.020, 0.005), 0.002, Basis(Vector3.RIGHT, -0.62))
+		m.node(pedal, _mat)
+		_pedals.append(pedal)
 	# fire extinguisher on the hoop, fuel tank behind the seats
 	k.use(Color("b81812"), 0.25)
 	k.lathe([Vector2(0, 0), Vector2(0, 0.045), Vector2(0.01, 0.052), Vector2(0.24, 0.052), Vector2(0.28, 0.025), Vector2(0.30, 0.02)], Transform3D(Basis(Vector3.FORWARD, 0.0), Vector3(0.0, 0.10, 0.50)), 18)
@@ -322,19 +361,36 @@ func _cockpit() -> void:
 	# steering wheel and column
 	var column := Parts.new()
 	column.use(BLACK, 0.4, 0.4)
-	column.rod(Vector3(-0.20, 0.40, -0.78), Vector3(-0.20, 0.515, -0.43), 0.016, 10)
+	column.rod(Vector3(-0.20, 0.40, -0.78), Vector3(-0.20, 0.550, -0.365), 0.017, 14)
 	column.node(root, _mat)
-	_wheel_node.position = Vector3(-0.20, 0.52, -0.42)
+	_wheel_node.position = Vector3(-0.20, 0.56, -0.345)
 	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - 0.32)      # y points at the driver
 	root.add_child(_wheel_node)
 	var w := Parts.new()
 	w.use(BLACK, 0.85)
-	w.ring(Transform3D.IDENTITY, 0.155, 0.015, 30, 8)
-	w.use(ALU, 0.35, 0.9)
-	for a in [0.0, TAU / 3, TAU * 2 / 3]:
-		w.box(Vector3(0.12, 0.005, 0.026), Vector3(cos(a + PI / 2), 0, sin(a + PI / 2)) * 0.09, 0.002, Basis(Vector3.UP, -a - PI / 2))
-	w.use(PAINT, 0.4)
-	w.lathe([Vector2(-0.02, 0.035), Vector2(0.012, 0.035), Vector2(0.02, 0.025), Vector2(0.02, 0.0)], Transform3D.IDENTITY, 16)
+	w.ring(Transform3D.IDENTITY, 0.155, 0.015, 60, 14)
+	w.use(Color("8a1c14"), 0.8)
+	for i in 60:                  # seam on the inner side
+		var a := TAU * i / 60
+		w.box(Vector3(0.0015, 0.007, 0.0025), Vector3(cos(a), 0, sin(a)) * 0.1405, 0.0005, Basis(Vector3.UP, -a) * Basis(Vector3.RIGHT, 0.5))
+	# dished spokes with holes: two to the sides, one down
+	for a: float in [0.0, PI / 2, PI]:
+		var turn := Basis(Vector3.UP, -a)
+		w.use(ALU, 0.35, 0.9)
+		w.box(Vector3(0.112, 0.005, 0.032), turn * Vector3(0.090, -0.012, 0), 0.002, turn * Basis(Vector3.BACK, 0.10))
+		w.use(BLACK, 0.8)
+		for i in 3:
+			w.rod(turn * Vector3(0.062 + i * 0.026, -0.0125 + i * 0.0026, 0), turn * Vector3(0.062 + i * 0.026, -0.0085 + i * 0.0026, 0), 0.0092 - i * 0.0012, 16)
+	w.use(BLACK, 0.35, 0.4)
+	w.lathe([Vector2(-0.045, 0.030), Vector2(-0.020, 0.044), Vector2(-0.008, 0.044), Vector2(-0.006, 0.040)], Transform3D.IDENTITY, 28)
+	w.use(CHROME, 0.3, 0.9)
+	for i in 6:
+		var a := TAU * (i + 0.5) / 6
+		w.rod(Vector3(cos(a) * 0.036, -0.010, sin(a) * 0.036), Vector3(cos(a) * 0.036, -0.003, sin(a) * 0.036), 0.0042, 6)
+	w.use(BLACK, 0.5)
+	w.lathe([Vector2(-0.01, 0.027), Vector2(0.004, 0.027), Vector2(0.008, 0.022), Vector2(0.008, 0.0)], Transform3D.IDENTITY, 24)
+	w.use(PAINT, 0.35)
+	w.lathe([Vector2(0.008, 0.016), Vector2(0.012, 0.015), Vector2(0.013, 0.0)], Transform3D.IDENTITY, 20)
 	w.use(Color("f0c020"), 0.6)
 	w.box(Vector3(0.018, 0.033, 0.034), Vector3(0, 0, -0.155), 0.008)
 	w.node(_wheel_node, _mat)
@@ -474,88 +530,12 @@ func _motor() -> void:
 
 ## Driver on the left seat: leans from the hips, the arms reach for the steering wheel.
 func _person() -> void:
-	var root := _shell_node()
-	_driver.position = Vector3(-0.20, 0.17, 0.26)
-	root.add_child(_driver)
-	var k := Parts.new()
-	k.use(SUIT, 0.88, 0.0, 0.05)
-	var rows := []
-	for r in [[0.00, 0.150, 0.115, 0.00], [0.10, 0.145, 0.110, -0.005], [0.22, 0.160, 0.115, 0.005], [0.33, 0.180, 0.120, 0.02], [0.41, 0.178, 0.105, 0.035], [0.455, 0.120, 0.080, 0.045], [0.485, 0.062, 0.062, 0.045], [0.52, 0.055, 0.058, 0.04]]:
-		var row := []
-		for i in 21:
-			var a := TAU * i / 20
-			row.append(Vector3(signf(cos(a)) * pow(absf(cos(a)), 0.8) * r[1], r[0], r[3] + signf(sin(a)) * pow(absf(sin(a)), 0.8) * r[2]))
-		rows.append(row)
-	k.skin(rows)
-	for s: float in [-1.0, 1.0]:
-		k.ball(Transform3D(Basis().scaled(Vector3(0.068, 0.065, 0.068)), Vector3(0.175 * s, 0.395, 0.03)), 12, 8)
-		k.use(TRIM, 0.85)
-		k.box(Vector3(0.012, 0.18, 0.16), Vector3(0.168 * s, 0.20, 0.0), 0.005)
-		k.use(Color("b3201a"), 0.75)       # shoulder belts
-		k.pipe([Vector3(0.065 * s, 0.455, 0.12), Vector3(0.068 * s, 0.475, 0.03), Vector3(0.062 * s, 0.37, -0.108), Vector3(0.045 * s, 0.20, -0.122), Vector3(0.01 * s, 0.09, -0.125)], 0.014, 0.05, 6)
-		k.pipe([Vector3(0.0, 0.08, -0.125), Vector3(0.13 * s, 0.05, -0.085), Vector3(0.165 * s, 0.02, 0.04)], 0.014, 0.04, 6)
-		k.use(SUIT, 0.88, 0.0, 0.05)
-	k.use(CHROME, 0.25, 0.95)
-	k.rod(Vector3(0, 0.085, -0.120), Vector3(0, 0.085, -0.142), 0.026, 14)
-	k.node(_driver, _mat)
-	# helmet with a peak, chin guard and goggles
-	var h := Parts.new()
-	var head := Vector3(0, 0.62, 0.005)
-	h.use(TRIM, 0.18, 0.0, -0.1)
-	h.ball(Transform3D(Basis().scaled(Vector3(0.128, 0.140, 0.152)), head), 26, 16, -0.75, 1.0)
-	h.use(PAINT, 0.18, 0.0, -0.1)
-	for s: float in [-1.0, 1.0]:
-		var stripe := []
-		for i in 13:
-			var a := lerpf(0.55, 2.9, i / 12.0)
-			var row := []
-			for w in [0.025, 0.06]:
-				var x: float = w * s
-				var e := sqrt(1.0 - pow(x / 0.1295, 2.0))
-				row.append(head + Vector3(x, sin(a) * 0.1418 * e, -cos(a) * 0.1538 * e))
-			stripe.append(row)
-		h.skin(stripe)
-	h.use(TRIM, 0.2)
-	h.pipe([head + Vector3(-0.112, -0.055, -0.03), head + Vector3(-0.095, -0.085, -0.13), head + Vector3(0, -0.088, -0.195), head + Vector3(0.095, -0.085, -0.13), head + Vector3(0.112, -0.055, -0.03)], 0.030, 0.08, 10)
-	h.use(BLACK, 0.5)
-	h.box(Vector3(0.07, 0.022, 0.012), head + Vector3(0, -0.085, -0.212), 0.005)
-	h.box(Vector3(0.212, 0.085, 0.09), head + Vector3(0, 0.005, -0.098), 0.03)
-	h.use(Color("38506a"), 0.05, 0.85, -0.5)
-	h.box(Vector3(0.165, 0.058, 0.05), head + Vector3(0, 0.005, -0.128), 0.022)
-	h.use(PAINT, 0.25)
-	h.box(Vector3(0.20, 0.010, 0.15), head + Vector3(0, 0.095, -0.175), 0.004, Basis(Vector3.RIGHT, 0.22))
-	h.use(BLACK, 0.7)
-	h.rod(Vector3(0, 0.50, 0.03), Vector3(0, 0.56, 0.02), 0.058, 14)
-	_helmet = h.node(_driver, _mat)
-	# legs stay on the pedals
-	var legs := Parts.new()
-	for s: float in [-1.0, 1.0]:
-		legs.use(SUIT, 0.88, 0.0, 0.1)
-		var hip := Vector3(-0.20 + 0.075 * s, 0.24, 0.20)
-		var knee := Vector3(-0.21 + 0.10 * s, 0.37, -0.32)
-		var foot := Vector3(-0.21 + 0.075 * s, 0.10, -0.82)
-		legs.lathe([Vector2(-0.04, 0.0), Vector2(-0.03, 0.05), Vector2(0.0, 0.082), Vector2(0.25, 0.074), Vector2(0.50, 0.058), Vector2(0.56, 0.045), Vector2(0.585, 0.0)], Parts.along(hip, knee), 14, true)
-		legs.lathe([Vector2(-0.04, 0.0), Vector2(-0.03, 0.045), Vector2(0.0, 0.058), Vector2(0.14, 0.060), Vector2(0.42, 0.042), Vector2(0.55, 0.042), Vector2(0.55, 0.0)], Parts.along(knee, foot), 14, true)
-		legs.use(BLACK, 0.7)
-		legs.box(Vector3(0.085, 0.085, 0.12), foot + Vector3(0, -0.02, 0.0), 0.03)
-		legs.box(Vector3(0.09, 0.055, 0.21), foot + Vector3(0, 0.0, -0.12), 0.022, Basis(Vector3.RIGHT, 0.75))
-	legs.node(root, _mat)
-	for s: float in [-1.0, 1.0]:
-		var arm := []
-		for spec in [[0.056, 0.046], [0.045, 0.032]]:
-			var l := Parts.new()
-			l.use(SUIT, 0.88, 0.0, 0.05)
-			l.lathe([Vector2(-0.06, 0.0), Vector2(-0.04, spec[0] * 0.75), Vector2(0.0, spec[0]), Vector2(0.4, spec[0] * 0.98), Vector2(1.0, spec[1]), Vector2(1.05, spec[1] * 0.7), Vector2(1.07, 0.0)], Transform3D.IDENTITY, 12, true)
-			arm.append(l.node(root, _mat))
-		var g := Parts.new()
-		g.use(BLACK, 0.75)
-		g.ball(Transform3D(Basis().scaled(Vector3(0.036, 0.042, 0.048)), Vector3.ZERO), 12, 8)
-		for i in 4:
-			g.ball(Transform3D(Basis().scaled(Vector3(0.026, 0.011, 0.013)), Vector3(-0.004 * s, 0.018, -0.028 + i * 0.019)), 8, 6)
-		g.use(PAINT, 0.7)
-		g.rod(Vector3(0, -0.02, 0), Vector3(0, -0.075, 0), 0.036, 12)
-		arm.append(g.node(root, _mat))
-		_arms.append(arm)
+	driver = Driver.new(sim, _mat)
+	driver.wheel = _wheel_node
+	driver.lever = _lever
+	driver.brakes = _cutters
+	driver.pedals = _pedals
+	_shell_node().add_child(driver)
 
 
 ## Unit parts along y that _stretch() pulls between two points.
@@ -736,11 +716,12 @@ func draw(f: float) -> void:
 	_shell.position = Vector3(0, _floor0 - sim.p.cg_above_floor, _a0 - sim.p.a())
 	# the driver is thrown about in the belts, the whip bends much further
 	var l := _prev_loose.lerp(sim.loose, f)
-	_driver.rotation = Vector3(l.z * 2.6, 0, -l.x * 2.6)
-	_driver.position.y = 0.17 + clampf(l.y, -0.05, 0.08)
 	_flag.rotation = Vector3(l.z * 4.5, 0, -l.x * 4.5)
 	_wheel_node.basis = Basis(Vector3.RIGHT, PI / 2 - 0.32) * Basis(Vector3.UP, -sim.steer * 2.6)
-	_reach()
+	_lever.rotation = Vector3(0.10 if sim.gear % 2 == 0 else -0.10, 0, 0.05 * (1.5 - ceilf(sim.gear * 0.5)))
+	for c in _cutters:
+		c.rotation.x = 0.35 * sim.handbrake
+	driver.pose(l)
 	_brake_mat.set_shader_parameter("lit", Vector3(6.0, 0.5, 0.25) if sim.brake > 0.05 else Vector3(0.25, 0.01, 0.005))
 	var y0 := _y0()
 	var drive := y0 + 0.22
@@ -776,30 +757,8 @@ func draw(f: float) -> void:
 	_brake_mat.set_shader_parameter("to_car", to_car)
 
 
-## Both hands on the wheel, elbows out and down. They let go and grab again past half a turn.
-func _reach() -> void:
-	for a in 2:
-		var s := -1.0 if a == 0 else 1.0
-		var turned := clampf(sim.steer * 2.6, -1.3, 1.3)
-		var at := (PI if s < 0.0 else 0.0) + 0.25 * s - turned
-		var rim := Vector3(cos(at), 0.0, sin(at)) * 0.155
-		var hand := _wheel_node.position + Basis(Vector3.RIGHT, PI / 2 - 0.32) * (rim + Vector3(0, 0.012, 0))
-		var shoulder := _driver.transform * Vector3(0.175 * s, 0.395, 0.03)
-		var gap := hand.distance_to(shoulder)
-		var bone := maxf(0.33, gap * 0.505)
-		var bend := sqrt(maxf(bone * bone - gap * gap * 0.25, 0.0))
-		var dir := (hand - shoulder).normalized()
-		var hang := Vector3(0.55 * s, -1.0, 0.0)
-		hang = (hang - dir * hang.dot(dir)).normalized()
-		var elbow := (hand + shoulder) * 0.5 + hang * bend
-		_stretch(_arms[a][0], shoulder, elbow)
-		_stretch(_arms[a][1], elbow, hand)
-		_arms[a][2].transform = Transform3D(Parts.along(elbow, hand).basis, hand)
-
-
-## Seen from the driver's eyes the helmet is only a shadow.
-func from_inside(on: bool) -> void:
-	_helmet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if on else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+func dust_color() -> Color:
+	return _dust_color
 
 
 ## Every frame: engine at work, dust settling. dt in s.
@@ -833,3 +792,5 @@ func live(dt: float) -> void:
 	for m in [_mat, _brake_mat]:
 		m.set_shader_parameter("dust", dust)
 		m.set_shader_parameter("dust_color", Vector3(_dust_color.r, _dust_color.g, _dust_color.b))
+	driver.live(dt, up + minf(sim.landing * 0.2, 2.0))
+	gauges.live(dt)

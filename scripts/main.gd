@@ -13,6 +13,7 @@ var trample: Trample
 var sound: BuggySound
 var hud: Hud
 var map: MiniMap
+var goggles := ColorRect.new()
 var camera: Camera3D
 var garage: Garage
 var setups_file := "user://setups.json"
@@ -27,10 +28,16 @@ var _cam_rate := 9.0          # how closely the camera follows up and down
 var _bob := 0.0               # m, the camera dips when the buggy lands
 var _bob_v := 0.0
 var _pull := 0.0              # m, it falls back under acceleration
+var _look := Vector2.ZERO     # rad, the player looks around in the cabin: right, up
+var _dragging := false
+var _level := Quaternion.IDENTITY   # the head keeps level a moment longer than the car
+var _was_inside := false
+var _cabin_hud := false       # H in the cabin brings the drawn instruments back
 # self-check: DH_SHOT=file.png DH_TIME=8 DH_CAM=0 DH_AT=x,z drives by itself and saves a picture
 var _shot := OS.get_environment("DH_SHOT")
 # DH_REGION=0..5 starts in that country, DH_ROAD=kind,region on the nearest road there (1 dirt, 2 asphalt; region -1 = any; a third
 # number starts that many metres before the end of the road), DH_MAP=0..2 sets the map
+# DH_LOOK=right,up (rad) turns the head in the cabin, DH_DUST=0..1 starts dirty
 # DH_GARAGE=tab opens the setup window and saves it as file.png.garage.png
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
 var _time := 0.0
@@ -66,6 +73,14 @@ func _ready() -> void:
 	add_child(camera)
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	goggles.set_anchors_preset(Control.PRESET_FULL_RECT)
+	goggles.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var lens := ShaderMaterial.new()
+	lens.shader = load("res://scripts/game/goggles.gdshader")
+	lens.set_shader_parameter("grain", view.grain)
+	goggles.material = lens
+	goggles.hide()
+	layer.add_child(goggles)
 	hud = Hud.new(sim)
 	layer.add_child(hud)
 	map = MiniMap.new(field, sim)
@@ -202,6 +217,7 @@ func _process(dt: float) -> void:
 	_bend_grass(dt)
 	sound.update(sim, dt)
 	_camera(dt)
+	hud.clean = cam_mode == 2 and not _cabin_hud
 	hud.camera_name = CAMERAS[cam_mode]
 	hud.enter(WorldField.NAMES[field.region_at(sim.world_x(), sim.world_z())])
 	hud.update(dt)
@@ -234,12 +250,16 @@ func _bend_grass(dt: float) -> void:
 
 func _camera(dt: float) -> void:
 	var at := view.position
-	view.from_inside(cam_mode == 2)
-	if cam_mode == 2:
-		camera.fov = 80.0
-		# the driver's head: it nods and sways with the loads
-		var l := sim.loose
-		camera.transform = view.transform * Transform3D(Basis.from_euler(Vector3(-0.05 + l.z * 0.5, 0, -l.x * 0.5)), Vector3(-0.2 + l.x * 0.6, 0.68 + l.y * 0.6, 0.12 + l.z * 0.6))
+	var inside := cam_mode == 2
+	if inside != _was_inside:
+		_was_inside = inside
+		view.driver.from_inside(inside)
+		goggles.visible = inside
+		camera.near = 0.03 if inside else 0.1
+		_level = view.driver.eyes().basis.get_rotation_quaternion()
+		_let_go()
+	if inside:
+		_from_inside(dt)
 		return
 	# look where it moves more than where it points, so slides can be seen
 	var flat := Vector3(sim.vel.x, 0, sim.vel.z)
@@ -266,12 +286,71 @@ func _camera(dt: float) -> void:
 	camera.fov = lerpf(58.0, 72.0, smoothstep(5.0, 38.0, sim.speed()))
 
 
+## Through the driver's eyes. The head rides with the body, the gaze stays steadier than the car.
+func _from_inside(dt: float) -> void:
+	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_RIGHT_X), -Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y))
+	if stick.length() > 0.15:
+		_look = _look.lerp(stick * Vector2(2.4, 0.8), 1.0 - exp(-dt * 8.0))
+	elif not _dragging:
+		var rest := OS.get_environment("DH_LOOK").split_floats(",") if _auto else PackedFloat64Array()
+		if _auto and OS.get_environment("DH_WIPE") != "" and _time > float(OS.get_environment("DH_TIME")) - 0.42 and _shot != "":
+			view.driver.wipe()
+		_look = _look.lerp(Vector2(rest[0], rest[1]) if rest.size() == 2 else Vector2.ZERO, 1.0 - exp(-dt * 7.0))
+	var d := view.driver
+	d.look = _look
+	var e := d.eyes()
+	var q := e.basis.get_rotation_quaternion()
+	_level = _level.slerp(q, 1.0 - exp(-dt * 13.0))
+	if _level.angle_to(q) > 0.20:           # not in a roll over
+		_level = q.slerp(_level, 0.20 / _level.angle_to(q))
+	camera.transform = Transform3D(Basis(_level) * Basis(Vector3.UP, -_look.x) * Basis(Vector3.RIGHT, _look.y), e.origin)
+	_shake = move_toward(_shake, 0.0, dt * 0.5)
+	camera.position += camera.basis.y * sin(_time * 53.0) * _shake * 0.12
+	camera.fov = lerpf(66.0, 74.0, smoothstep(5.0, 38.0, sim.speed()))
+	var lens := goggles.material as ShaderMaterial
+	lens.set_shader_parameter("dust", d.goggles)
+	lens.set_shader_parameter("wiped", smoothstep(0.12, 0.80, d.wiping) * 1.3 - 0.15 if d.wiping >= 0.0 else -1.0)
+	lens.set_shader_parameter("aspect", goggles.size.x / maxf(goggles.size.y, 1.0))
+	var c := view.dust_color()
+	lens.set_shader_parameter("dust_color", Vector3(c.r, c.g, c.b))
+	var to_sun := Look.TO_SUN
+	var facing := -camera.basis.z.dot(to_sun)
+	lens.set_shader_parameter("glare", smoothstep(0.3, 0.95, facing))
+	if facing > 0.1:
+		lens.set_shader_parameter("sun", camera.unproject_position(camera.position + to_sun * 100.0) / goggles.size)
+
+
+## The mouse looks around in the cabin while a button is held.
+func _drag(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+		if event.pressed and cam_mode == 2:
+			_dragging = true
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		elif not event.pressed:
+			_let_go()
+	elif event is InputEventMouseMotion and _dragging:
+		_look += Vector2(event.relative.x, -event.relative.y) * 0.0035
+		_look = _look.clamp(Vector2(-2.5, -0.95), Vector2(2.5, 0.8))
+
+
+func _let_go() -> void:
+	if _dragging:
+		_dragging = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_let_go()
+
+
 ## Physical keys, so it works the same with a Russian layout.
 func _key(k: Key) -> bool:
 	return Input.is_physical_key_pressed(k)
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	_drag(event)
 	_keys(event)
 
 
@@ -315,14 +394,20 @@ func _keys(event: InputEvent) -> void:
 				garage.touch()
 			KEY_T: sim.tc = not sim.tc
 			KEY_B: sim.abs_on = not sim.abs_on
-			KEY_H: hud.telemetry = not hud.telemetry
+			KEY_H:
+				if cam_mode == 2:
+					_cabin_hud = not _cabin_hud
+				else:
+					hud.telemetry = not hud.telemetry
 			KEY_V: sound.muted = not sound.muted
 			KEY_N: _next_region()
 			KEY_L: map.next_mode()
+			KEY_F: view.driver.wipe()
 			KEY_F1: hud.help = 0.0 if hud.help > 0.0 else 3600.0
 	elif event is InputEventJoypadButton and event.pressed:
 		match event.button_index:
 			JOY_BUTTON_Y: cam_mode = (cam_mode + 1) % CAMERAS.size()
+			JOY_BUTTON_RIGHT_STICK: view.driver.wipe()
 			JOY_BUTTON_B: _place(sim.world_x(), sim.world_z(), sim.heading())
 			JOY_BUTTON_BACK: _toggle_garage()
 			JOY_BUTTON_DPAD_LEFT: _toggle_diff(0)

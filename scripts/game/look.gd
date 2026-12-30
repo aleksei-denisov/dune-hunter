@@ -5,9 +5,12 @@ extends Node3D
 const PIXELS := 1.25e6        # the 3D picture is drawn with about this many and scaled up to the window
 
 
+const TO_SUN := Vector3(0.8066, 0.4067, 0.4289)     # 24 degrees high
+
+
 func _ready() -> void:
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-24, 62, 0)     # low, so the dunes show their shape
+	sun.basis = Basis.looking_at(-TO_SUN)     # low, so the dunes show their shape
 	sun.light_color = Color(1.0, 0.84, 0.66)
 	sun.light_energy = 4.2
 	sun.light_angular_distance = 0.53
