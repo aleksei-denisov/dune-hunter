@@ -1,9 +1,10 @@
 shader_type spatial;
 render_mode cull_disabled;
 // Everything on the buggy. COLOR = colour, UV = roughness and metal, UV2.x = how well
-// dust sticks here (-1 .. 1), UV2.y = lamp. The dust lies on top of all of it.
+// dust sticks here (-1 .. 1), UV2.y = lamp. COLOR.a = 0.9 leather, 0.8 cloth, 0.7 knit. The dust lies on top of all of it.
 
 uniform sampler2D grain : repeat_enable, filter_linear_mipmap;
+uniform sampler2D hide : repeat_enable, filter_linear_mipmap;     // pores of leather
 uniform mat4 to_car;                 // world to the buggy's own frame, y = 0 at its belly
 uniform float dust = 0.0;            // 0 washed .. 1 a long day in the dunes
 uniform vec3 dust_color = vec3(0.5, 0.35, 0.2);
@@ -28,6 +29,9 @@ void vertex() {
 	ex = MODELVIEW_NORMAL_MATRIX[0];
 	ey = MODELVIEW_NORMAL_MATRIX[1];
 	ez = MODELVIEW_NORMAL_MATRIX[2];
+	if (IN_SHADOW_PASS && COLOR.a < 0.95) {
+		VERTEX -= NORMAL * 0.010;        // cloth and leather must not shade themselves in dots
+	}
 }
 
 void fragment() {
@@ -45,17 +49,42 @@ void fragment() {
 	rough = clamp(rough + (fine - 0.5) * 0.22 + (coarse - 0.5) * 0.15, 0.08, 1.0);
 	col *= 0.93 + 0.14 * coarse;
 
-	// cloth and leather: soft creases, and the weave from close by
-	float cloth = smoothstep(0.58, 0.62, UV.x) * (1.0 - step(0.05, UV.y));
-	float near = cloth * (1.0 - smoothstep(1.5, 5.0, length(VERTEX)));
+	// cloth and leather: soft creases, and from close by the weave, the ribs and the pores
+	float cloth = smoothstep(0.54, 0.58, UV.x) * (1.0 - step(0.05, UV.y));
+	float leather = step(0.86, COLOR.a) * step(COLOR.a, 0.94);
+	float knit = step(0.66, COLOR.a) * step(COLOR.a, 0.74);
+	float woven = step(0.76, COLOR.a) * step(COLOR.a, 0.84);
+	float away = length(VERTEX);
+	float near = cloth * (1.0 - smoothstep(1.5, 5.0, away));
 	if (near > 0.01) {
 		float e = 0.004;
-		float weave = UV.x > 0.87 ? 1.0 : 0.0;
 		vec2 g = vec2(texture(grain, (q + vec2(e, 0.0)) * vec2(2.6, 1.5)).r - texture(grain, (q - vec2(e, 0.0)) * vec2(2.6, 1.5)).r,
-				texture(grain, (q + vec2(0.0, e)) * vec2(2.6, 1.5)).r - texture(grain, (q - vec2(0.0, e)) * vec2(2.6, 1.5)).r) * 1.7;
-		float close = 1.0 - smoothstep(0.12, 0.45, length(VERTEX));
-		g += vec2(cos(q.x * 4200.0), cos(q.y * 4200.0)) * 0.09 * close * weave;
-		col *= 1.0 - 0.10 * weave * close * (0.5 + 0.5 * sin(q.x * 4200.0) * sin(q.y * 4200.0));
+				texture(grain, (q + vec2(0.0, e)) * vec2(2.6, 1.5)).r - texture(grain, (q - vec2(0.0, e)) * vec2(2.6, 1.5)).r) * mix(1.7, 0.8, leather + knit + woven);
+		// no finer than the picture can show
+		float dot_size = max(length(fwidth(q)), 0.00001);
+		if (woven > 0.5) {               // twill: slanting lines, threads of slightly different colour
+			float seen = 1.0 - smoothstep(0.25, 0.55, dot_size / 0.0021);
+			float line = (q.x + q.y) * TAU / 0.0021;
+			g += vec2(cos(line)) * 0.13 * seen;
+			col *= 1.0 + 0.10 * sin(line) * seen + 0.20 * (texture(grain, q * vec2(31.0, 9.0)).r - 0.5) + 0.22 * (texture(grain, q * 3.1 + 0.3).r - 0.5);
+		} else if (knit > 0.5) {         // ribs along the arm
+			float seen = 1.0 - smoothstep(0.25, 0.55, dot_size / 0.0032);
+			float line = q.x * TAU / 0.0032;
+			g.x += cos(line) * 0.34 * seen;
+			col *= 1.0 + 0.40 * sin(line) * seen;
+		} else if (leather > 0.5) {
+			float seen = 1.0 - smoothstep(0.0010, 0.0035, dot_size);
+			vec2 h = q * 11.0;
+			float w = 0.012;
+			float pore = texture(hide, h).r;
+			g += vec2(texture(hide, h + vec2(w, 0.0)).r - texture(hide, h - vec2(w, 0.0)).r, texture(hide, h + vec2(0.0, w)).r - texture(hide, h - vec2(0.0, w)).r) * 0.75 * seen;
+			col *= mix(1.0, 0.72 + 0.50 * pore, seen);
+			// used: rubbed pale and smooth here, dark with sweat there
+			float worn = texture(grain, q * 3.7 + 0.55).r;
+			col = mix(col, col * 1.45 + 0.012, smoothstep(0.52, 0.72, worn) * 0.55);
+			col *= 1.0 - 0.30 * smoothstep(0.50, 0.30, worn);
+			rough = clamp(rough - 0.16 * smoothstep(0.50, 0.75, worn) + 0.10 * (1.0 - pore), 0.3, 1.0);
+		}
 		vec3 push = a.x > a.y && a.x > a.z ? ez * g.x + ey * g.y : (a.y > a.z ? ex * g.x + ez * g.y : ex * g.x + ey * g.y);
 		// a crease on the side away from the sun must not catch its light: the shadow map
 		// is too coarse there and lets it through in dots
@@ -65,6 +94,8 @@ void fragment() {
 		float turned = dot(creased, sun);
 		float most = mix(min(plain, 0.0), turned, smoothstep(0.12, 0.50, plain));
 		NORMAL = normalize(creased - sun * max(turned - most, 0.0));
+		// fibres stand up and catch the light along the outline
+		col += (woven + knit) * (col * 0.8 + 0.010) * pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
 	}
 
 	float up = normalize(up_n).y * (FRONT_FACING ? 1.0 : -1.0);

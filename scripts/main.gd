@@ -21,6 +21,8 @@ var wheel := SteeringWheel.new()
 var _road: RoadDriver
 var cam_mode := 0
 var _steer := 0.0
+var _gas := 0.0               # how deep the keys hold the pedals: a foot takes a moment
+var _stop := 0.0
 var _cam_dir := Vector3.FORWARD
 var _cam_y := 0.0
 var _shake := 0.0
@@ -158,10 +160,13 @@ func _physics_process(dt: float) -> void:
 		else:
 			turn = clampf(wrapf(1.2 + 0.35 * sin(_time * 0.5) - sim.heading(), -PI, PI) * 2.0, -1, 1)
 	else:
-		gas = maxf(1.0 if _key(KEY_W) or _key(KEY_UP) else 0.0, Input.get_joy_axis(0, JOY_AXIS_TRIGGER_RIGHT))
-		if _key(KEY_SHIFT):
-			gas *= 0.5
-		stop = maxf(1.0 if _key(KEY_S) or _key(KEY_DOWN) else 0.0, Input.get_joy_axis(0, JOY_AXIS_TRIGGER_LEFT))
+		var full := 0.5 if _key(KEY_SHIFT) else 1.0
+		var want := full if _key(KEY_W) or _key(KEY_UP) else 0.0
+		_gas = move_toward(_gas, want, dt * (2.8 if want > _gas else 6.0))
+		want = full if _key(KEY_S) or _key(KEY_DOWN) else 0.0
+		_stop = move_toward(_stop, want, dt * (4.5 if want > _stop else 9.0))
+		gas = maxf(_gas, Input.get_joy_axis(0, JOY_AXIS_TRIGGER_RIGHT))
+		stop = maxf(_stop, Input.get_joy_axis(0, JOY_AXIS_TRIGGER_LEFT))
 		hand = 1.0 if _key(KEY_SPACE) or Input.is_joy_button_pressed(0, JOY_BUTTON_A) else 0.0
 		turn = (1.0 if _key(KEY_D) or _key(KEY_RIGHT) else 0.0) - (1.0 if _key(KEY_A) or _key(KEY_LEFT) else 0.0)
 	# keys are on / off, hands are not
@@ -218,6 +223,7 @@ func _process(dt: float) -> void:
 	sound.update(sim, dt)
 	_camera(dt)
 	hud.clean = cam_mode == 2 and not _cabin_hud
+	hud.dirty = cam_mode == 2 and maxf(view.driver.goggles, view.driver.clods) > 0.5
 	hud.camera_name = CAMERAS[cam_mode]
 	hud.enter(WorldField.NAMES[field.region_at(sim.world_x(), sim.world_z())])
 	hud.update(dt)
@@ -305,10 +311,13 @@ func _from_inside(dt: float) -> void:
 		_level = q.slerp(_level, 0.20 / _level.angle_to(q))
 	camera.transform = Transform3D(Basis(_level) * Basis(Vector3.UP, -_look.x) * Basis(Vector3.RIGHT, _look.y), e.origin)
 	_shake = move_toward(_shake, 0.0, dt * 0.5)
-	camera.position += camera.basis.y * sin(_time * 53.0) * _shake * 0.12
 	camera.fov = lerpf(69.0, 76.0, smoothstep(5.0, 38.0, sim.speed()))
 	var lens := goggles.material as ShaderMaterial
 	lens.set_shader_parameter("dust", d.goggles)
+	lens.set_shader_parameter("clods", d.clods)
+	lens.set_shader_parameter("corners", d.corners)
+	lens.set_shader_parameter("smear", d.smear)
+	lens.set_shader_parameter("slip", d.slip())
 	lens.set_shader_parameter("wiped", smoothstep(0.12, 0.80, d.wiping) * 1.3 - 0.15 if d.wiping >= 0.0 else -1.0)
 	lens.set_shader_parameter("aspect", goggles.size.x / maxf(goggles.size.y, 1.0))
 	var c := view.dust_color()

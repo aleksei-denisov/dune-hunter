@@ -24,6 +24,7 @@ func _init(car: BuggySim) -> void:
 
 
 var clean := false            # in the cabin the real gauges do the work
+var dirty := false            # the visor needs a wipe
 
 
 func enter(name_: String) -> void:
@@ -80,6 +81,8 @@ func _messages(w: float, h: float) -> void:
 		_text(Vector2(0, 110), "ПРЫЖОК %.1f с" % _air, 34, Color(1, 0.9, 0.5, minf(_air_show, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
 	if sim.basis.y.y < 0.3 and sim.speed() < 2.0:
 		_text(Vector2(0, h * 0.4), "R — поставить на колёса", 28, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, w)
+	if dirty:
+		_text(Vector2(0, h - 60), "F — протереть визор", 20, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_CENTER, w)
 	_text(Vector2(20, 30), "Проехали %.2f км   Лучший прыжок %.1f с   Камера: %s   F1 — управление" % [distance / 1000.0, best_air, camera_name], 15)
 	if telemetry and not clean:
 		_wheels(Vector2(24, h - 236))
@@ -148,7 +151,7 @@ func _wheels(at: Vector2) -> void:
 
 
 func _help(a: float) -> void:
-	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера", "В кабине: зажать мышь — осмотреться,", "      F — протереть очки, H — все датчики",
+	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера", "В кабине: зажать мышь — осмотреться,", "      F — протереть визор, H — все датчики",
 			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — карта: ближняя, дальняя, выкл", "N — следующая местность", "Геймпад: RT / LT, левый стик, A — ручник"]
 	draw_rect(Rect2(20, 48, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
 	for i in lines.size():

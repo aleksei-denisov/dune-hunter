@@ -15,7 +15,7 @@ func _ready() -> void:
 	sun.light_energy = 4.2
 	sun.light_angular_distance = 0.53
 	sun.shadow_enabled = true
-	sun.shadow_blur = 0.7
+	sun.shadow_blur = 0.0       # the soft filter leaves bright dots on sleeves and gloves
 	sun.shadow_bias = 0.05
 	sun.shadow_normal_bias = 1.6
 	sun.directional_shadow_max_distance = 180.0

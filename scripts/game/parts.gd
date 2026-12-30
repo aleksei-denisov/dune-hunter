@@ -20,19 +20,21 @@ func use(color: Color, rough := 0.5, metal := 0.0, dusty := 0.0, lamp := 0.0) ->
 	return self
 
 
-func tri(a: Vector3, b: Vector3, c: Vector3, na: Vector3, nb: Vector3, nc: Vector3) -> void:
+## shade = brightness at the three corners
+func tri(a: Vector3, b: Vector3, c: Vector3, na: Vector3, nb: Vector3, nc: Vector3, shade := Vector3.ONE) -> void:
 	var flat := (b - a).cross(c - a)
 	if flat.length_squared() < 1e-16:
 		return
 	# clockwise seen from outside
 	if flat.dot(na + nb + nc) > 0.0:
+		shade = Vector3(shade.x, shade.z, shade.y)
 		_v.append_array([a, c, b])
 		_n.append_array([na, nc, nb])
 	else:
 		_v.append_array([a, b, c])
 		_n.append_array([na, nb, nc])
 	for i in 3:
-		_c.append(_color)
+		_c.append(Color(_color.r * shade[i], _color.g * shade[i], _color.b * shade[i], _color.a))
 		_uv.append(_finish)
 		_uv2.append(_extra)
 
@@ -185,24 +187,57 @@ func ball(xf: Transform3D, seg := 16, rings := 10, from := -1.0, to := 1.0) -> v
 			quad(q.map(func(x): return xf * x), q.map(func(x): return (nb * x).normalized()))
 
 
-## A skin over a row of outlines with the same number of points.
-func skin(rows: Array) -> void:
+## A skin over a row of outlines with the same number of points. Outlines that end where they
+## began are closed without a seam. `paint` (row, column) may change use() for each patch,
+## `shades` holds a brightness for every point.
+func skin(rows: Array, paint := Callable(), shades := []) -> void:
 	var ns := []
 	var middle := Vector3.ZERO
+	var many: int = rows[0].size()
+	var closed := true
 	for r in rows:
+		closed = closed and r[0].distance_to(r[-1]) < 1e-5
 		for q in r:
-			middle += q / (rows.size() * r.size())
+			middle += q / (rows.size() * many)
+	var outward := 0.0
 	for i in rows.size():
 		var line := []
-		for k in rows[i].size():
-			var du: Vector3 = rows[mini(i + 1, rows.size() - 1)][k] - rows[maxi(i - 1, 0)][k]
-			var dv: Vector3 = rows[i][mini(k + 1, rows[i].size() - 1)] - rows[i][maxi(k - 1, 0)]
+		var before: Array = rows[maxi(i - 1, 0)]
+		var after: Array = rows[mini(i + 1, rows.size() - 1)]
+		var here: Array = rows[i]
+		if closed:
+			middle = Vector3.ZERO
+			for k in many - 1:
+				middle += here[k] / (many - 1)
+		for k in many:
+			var du: Vector3 = after[k] - before[k]
+			var dv: Vector3
+			if closed:
+				dv = here[1 if k == many - 1 else k + 1] - here[many - 2 if k == 0 else k - 1]
+			else:
+				dv = here[mini(k + 1, many - 1)] - here[maxi(k - 1, 0)]
 			var n := du.cross(dv).normalized()
-			line.append(n if n.dot(rows[i][k] - middle) >= 0.0 else -n)
+			if closed:
+				outward += n.dot(here[k] - middle)
+				line.append(n)
+			else:
+				line.append(n if n.dot(here[k] - middle) >= 0.0 else -n)
 		ns.append(line)
+	if closed and outward < 0.0:
+		for line in ns:
+			for k in many:
+				line[k] = -line[k]
 	for i in rows.size() - 1:
-		for k in rows[i].size() - 1:
-			quad([rows[i][k], rows[i][k + 1], rows[i + 1][k + 1], rows[i + 1][k]], [ns[i][k], ns[i][k + 1], ns[i + 1][k + 1], ns[i + 1][k]])
+		for k in many - 1:
+			if paint.is_valid():
+				paint.call(i, k)
+			var a := Vector3.ONE
+			var b := Vector3.ONE
+			if not shades.is_empty():
+				a = Vector3(shades[i][k], shades[i][k + 1], shades[i + 1][k + 1])
+				b = Vector3(shades[i][k], shades[i + 1][k + 1], shades[i + 1][k])
+			tri(rows[i][k], rows[i][k + 1], rows[i + 1][k + 1], ns[i][k], ns[i][k + 1], ns[i + 1][k + 1], a)
+			tri(rows[i][k], rows[i + 1][k + 1], rows[i + 1][k], ns[i][k], ns[i + 1][k + 1], ns[i + 1][k], b)
 
 
 ## A ring of radius R around the y axis of xf.

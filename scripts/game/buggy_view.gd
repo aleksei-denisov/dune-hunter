@@ -62,6 +62,19 @@ func _init(car: BuggySim) -> void:
 	grain = tex
 	_mat.set_shader_parameter("grain", tex)
 	_mat.set_shader_parameter("to_sun", Look.TO_SUN)
+	var hide := NoiseTexture2D.new()          # leather: small cells with furrows between them
+	hide.width = 256
+	hide.height = 256
+	hide.seamless = true
+	hide.generate_mipmaps = true
+	var cells := FastNoiseLite.new()
+	cells.noise_type = FastNoiseLite.TYPE_CELLULAR
+	cells.cellular_return_type = FastNoiseLite.RETURN_DISTANCE2_SUB
+	cells.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	cells.frequency = 0.05
+	cells.fractal_octaves = 2
+	hide.noise = cells
+	_mat.set_shader_parameter("hide", hide)
 	_brake_mat = _mat.duplicate()
 	add_child(_shell)
 	_a0 = sim.p.a()
