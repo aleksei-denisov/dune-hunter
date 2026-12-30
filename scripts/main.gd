@@ -271,6 +271,7 @@ func _process(dt: float) -> void:
 	_camera(dt)
 	hud.clean = cam_mode == 2
 	hud.busy = paper.visible
+	get_viewport().disable_3d = paper.visible        # nothing to draw behind the map
 	hud.dirty = cam_mode == 2 and maxf(view.driver.goggles, view.driver.clods) > 0.5
 	hud.enter(WorldField.NAMES[field.region_at(sim.world_x(), sim.world_z())])
 	hud.update(dt)
@@ -333,7 +334,7 @@ func _camera(dt: float) -> void:
 	if flat.length() > 4.0 and sim.vx > 0.0:
 		want = (want + flat.normalized() * 0.9).normalized()
 	if want.length() > 0.1:
-		_cam_dir = _cam_dir.slerp(want, 1.0 - exp(-dt * 4.0)).normalized() if _cam_dir.dot(want) > -0.99 else want
+		_cam_dir = _cam_dir.lerp(want, 1.0 - exp(-dt * 4.0)).normalized() if _cam_dir.dot(want) > -0.99 else want
 	# in a jump the camera stays behind, so the climb and the fall can be seen
 	_cam_rate = 1.8 if sim.air_time > 0.12 else move_toward(_cam_rate, 9.0, dt * 9.0)
 	_cam_y = clampf(lerpf(_cam_y, at.y, 1.0 - exp(-dt * _cam_rate)), at.y - 2.2, at.y + 2.2)
@@ -439,6 +440,7 @@ func _toggle_garage() -> void:
 	goggles.hide()
 	for n in [terrain, effects, signs, hud]:
 		n.visible = false
+	get_viewport().disable_3d = false
 	garage.open(view)
 
 

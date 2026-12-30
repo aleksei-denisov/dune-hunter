@@ -16,6 +16,8 @@ var _used := {}               # when it was last drawn
 var _jobs := {}
 var _wish := {}               # what this frame would like to have -> distance
 var _frame := 0
+var painted := 0              # tiles so far
+var waiting := false          # something asked for is not there yet
 var _road_job := -1
 var _road_out := []
 var _road_at := Vector2(INF, INF)
@@ -44,6 +46,8 @@ func update(at: Vector2, reach: float, many := 2) -> void:
 			WorkerThreadPool.wait_for_task_completion(_jobs[k][0])
 			_pics[k] = ImageTexture.create_from_image(_jobs[k][1][0])
 			_jobs.erase(k)
+			painted += 1
+	waiting = not _wish.is_empty() or not _jobs.is_empty()
 	if not _wish.is_empty() and _jobs.size() < many:
 		var order := _wish.keys()
 		order.sort_custom(func(a, b): return _wish[a] < _wish[b])

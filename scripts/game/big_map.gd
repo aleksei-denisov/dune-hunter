@@ -9,6 +9,7 @@ var sheet := Sheet.new()
 var trip: MapView.Trip
 var _drag := false
 var _moved := 0.0
+var _drawn := []              # what the last picture was made of
 var _carry: Button
 var _clear: Button
 
@@ -164,6 +165,7 @@ func look_here() -> void:
 func toggle() -> void:
 	visible = not visible
 	_drag = false
+	_drawn = []
 	if visible:
 		look_here()
 
@@ -176,6 +178,10 @@ func update(dt: float) -> void:
 		sheet.middle += stick * sheet.metres * 600.0 * dt
 	_clear.visible = trip.has_goal()
 	_carry.visible = trip.has_goal()
+	var now := [sheet.middle, sheet.metres, sheet.size, trip.goal, sheet.relief.painted, sheet.relief.roads.size()]
+	if now == _drawn and not sheet.relief.waiting:
+		return
+	_drawn = now
 	sheet.queue_redraw()
 	(get_meta("over") as Control).queue_redraw()
 
