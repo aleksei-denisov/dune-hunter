@@ -25,6 +25,7 @@ var glass: Lens                    # what sticks to them
 var _dry_glass: Shader
 var _wet_glass := Shader.new()     # the same with drops, needs a copy of the screen
 var picture: Look
+var _pointer_away := false         # over the title bar or another window
 var _kept := ConfigFile.new()       # what the player chose about the picture
 var _eye := CameraAttributesPractical.new()
 var camera: Camera3D
@@ -77,6 +78,8 @@ func _ready() -> void:
 	picture = Look.new()
 	if not _auto:
 		_kept.load(picture_file)
+		if _kept.get_value("window", "full", false):
+			_fill_screen(true)
 	picture.mode = int(OS.get_environment("DH_PIC")) if _auto else int(_kept.get_value("picture", "mode", 0))
 	picture.fixed = _auto and OS.get_environment("DH_PACE") == ""
 	picture.hour = float(OS.get_environment("DH_HOUR")) if OS.get_environment("DH_HOUR") != "" else float(_kept.get_value("sky", "hour", Look.AFTERNOON))
@@ -293,6 +296,7 @@ func _rebase(dx: float, dz: float) -> void:
 func _process(dt: float) -> void:
 	_time += dt
 	_mouse()
+	_keep_window()
 	if garage.visible:
 		proving.frame(dt, camera, Vector2(Garage.PANEL / garage.size.x, (Garage.LOW - Garage.HEAD) / garage.size.y))
 		sound.update(proving.now.sim, dt)
@@ -496,13 +500,17 @@ func _let_go() -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_MOUSE_EXIT:
+		_pointer_away = true
+	elif what == NOTIFICATION_WM_MOUSE_ENTER:
+		_pointer_away = false
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		_let_go()
 
 
 ## No pointer while driving, a glove on the map and in the setup.
 func _mouse() -> void:
-	var want := Input.MOUSE_MODE_CAPTURED if _dragging else Input.MOUSE_MODE_HIDDEN
+	var want := Input.MOUSE_MODE_CAPTURED if _dragging else Input.MOUSE_MODE_VISIBLE if _pointer_away else Input.MOUSE_MODE_HIDDEN
 	if Input.mouse_mode != want:
 		Input.mouse_mode = want
 	var kind := ""
@@ -516,6 +524,36 @@ func _mouse() -> void:
 ## Physical keys, so it works the same with a Russian layout.
 func _key(k: Key) -> bool:
 	return Input.is_physical_key_pressed(k)
+
+
+## Before the menus see it: F11 fills the screen, everywhere in the game, and Esc leaves it.
+## Alt + Enter does the same, Godot itself listens to that.
+func _input(event: InputEvent) -> void:
+	if not (event is InputEventKey and event.pressed and not event.echo):
+		return
+	if event.physical_keycode == KEY_F11:
+		_fill_screen(not _fills_screen())
+	elif event.physical_keycode == KEY_ESCAPE and not waiting() and _fills_screen():
+		_fill_screen(false)
+	else:
+		return
+	get_viewport().set_input_as_handled()
+
+
+func _fills_screen() -> bool:
+	return get_window().mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
+
+
+func _fill_screen(on: bool) -> void:
+	get_window().mode = Window.MODE_FULLSCREEN if on else Window.MODE_WINDOWED
+
+
+## However it was switched, the next start looks the same.
+func _keep_window() -> void:
+	var full := _fills_screen()
+	if not _auto and _kept.get_value("window", "full", false) != full:
+		_kept.set_value("window", "full", full)
+		_kept.save(picture_file)
 
 
 func _unhandled_input(event: InputEvent) -> void:
