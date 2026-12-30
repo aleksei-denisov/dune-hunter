@@ -1,0 +1,260 @@
+class_name Parts
+extends RefCounted
+## Builds one mesh out of pipes, turned parts and rounded boxes. Colour, roughness and
+## metal are stored in the vertices, so a whole assembly is one mesh with one material.
+
+var _v := PackedVector3Array()
+var _n := PackedVector3Array()
+var _c := PackedColorArray()
+var _uv := PackedVector2Array()       # roughness, metal
+var _uv2 := PackedVector2Array()      # how much dust sticks (-1 .. 1), lamp (1 = shines when lit)
+var _color := Color.WHITE
+var _finish := Vector2(0.5, 0.0)
+var _extra := Vector2.ZERO
+
+
+func use(color: Color, rough := 0.5, metal := 0.0, dusty := 0.0, lamp := 0.0) -> Parts:
+	_color = color.srgb_to_linear()
+	_finish = Vector2(rough, metal)
+	_extra = Vector2(dusty, lamp)
+	return self
+
+
+func tri(a: Vector3, b: Vector3, c: Vector3, na: Vector3, nb: Vector3, nc: Vector3) -> void:
+	var flat := (b - a).cross(c - a)
+	if flat.length_squared() < 1e-16:
+		return
+	# clockwise seen from outside
+	if flat.dot(na + nb + nc) > 0.0:
+		_v.append_array([a, c, b])
+		_n.append_array([na, nc, nb])
+	else:
+		_v.append_array([a, b, c])
+		_n.append_array([na, nb, nc])
+	for i in 3:
+		_c.append(_color)
+		_uv.append(_finish)
+		_uv2.append(_extra)
+
+
+func quad(p: Array, n: Array) -> void:
+	tri(p[0], p[1], p[2], n[0], n[1], n[2])
+	tri(p[0], p[2], p[3], n[0], n[2], n[3])
+
+
+## Frame with y from a to b.
+static func along(a: Vector3, b: Vector3) -> Transform3D:
+	var y := (b - a).normalized()
+	var x := y.cross(Vector3.FORWARD if absf(y.z) < 0.9 else Vector3.RIGHT).normalized()
+	return Transform3D(Basis(x, y, x.cross(y)), a)
+
+
+## A bent pipe through the points; corners get a radius of about `bend`.
+func pipe(points: Array, r := 0.022, bend := 0.08, sides := 10) -> void:
+	var path: Array[Vector3] = [points[0]]
+	for i in range(1, points.size() - 1):
+		var at: Vector3 = points[i]
+		var before: Vector3 = points[i - 1] - at
+		var after: Vector3 = points[i + 1] - at
+		var d := minf(bend, minf(before.length(), after.length()) * 0.45)
+		if d < 0.004:
+			path.append(at)
+			continue
+		var p := at + before.normalized() * d
+		var q := at + after.normalized() * d
+		for k in 6:
+			var t := k / 5.0
+			path.append(p.lerp(at, t).lerp(at.lerp(q, t), t))
+	path.append(points[-1])
+	var rings := []
+	var normals := []
+	var side := along(path[0], path[1]).basis.x
+	for i in path.size():
+		var dir := (path[mini(i + 1, path.size() - 1)] - path[maxi(i - 1, 0)]).normalized()
+		side = (side - dir * side.dot(dir)).normalized()
+		var up := dir.cross(side)
+		var ring := []
+		var ns := []
+		for k in sides + 1:
+			var a := k * TAU / sides
+			var n := side * cos(a) + up * sin(a)
+			ns.append(n)
+			ring.append(path[i] + n * r)
+		rings.append(ring)
+		normals.append(ns)
+	for i in path.size() - 1:
+		for k in sides:
+			quad([rings[i][k], rings[i][k + 1], rings[i + 1][k + 1], rings[i + 1][k]],
+					[normals[i][k], normals[i][k + 1], normals[i + 1][k + 1], normals[i + 1][k]])
+	for e in [[0, 1], [path.size() - 1, path.size() - 2]]:
+		var out: Vector3 = (path[e[0]] - path[e[1]]).normalized()
+		for k in sides:
+			tri(path[e[0]], rings[e[0]][k], rings[e[0]][k + 1], out, out, out)
+
+
+## A turned part: profile of (height along y, radius) pairs.
+func lathe(profile: Array, xf := Transform3D.IDENTITY, seg := 18, smooth_all := false) -> void:
+	var slopes := []
+	for i in profile.size() - 1:
+		var d: Vector2 = profile[i + 1] - profile[i]
+		slopes.append(Vector2(-d.y, d.x).normalized())       # (along y, outwards)
+	for i in profile.size() - 1:
+		var p: Vector2 = profile[i]
+		var q: Vector2 = profile[i + 1]
+		if p.is_equal_approx(q):
+			continue
+		var np: Vector2 = slopes[i]
+		var nq: Vector2 = slopes[i]
+		if i > 0 and (smooth_all or slopes[i - 1].dot(slopes[i]) > 0.75):
+			np = (slopes[i - 1] + slopes[i]).normalized()
+		if i < slopes.size() - 1 and (smooth_all or slopes[i + 1].dot(slopes[i]) > 0.75):
+			nq = (slopes[i + 1] + slopes[i]).normalized()
+		for k in seg:
+			var a := Vector3(cos(k * TAU / seg), 0, sin(k * TAU / seg))
+			var b := Vector3(cos((k + 1) * TAU / seg), 0, sin((k + 1) * TAU / seg))
+			quad([xf * (a * p.y + Vector3.UP * p.x), xf * (b * p.y + Vector3.UP * p.x), xf * (b * q.y + Vector3.UP * q.x), xf * (a * q.y + Vector3.UP * q.x)],
+					[_turn(xf, a, np), _turn(xf, b, np), _turn(xf, b, nq), _turn(xf, a, nq)])
+
+
+static func _turn(xf: Transform3D, out: Vector3, n: Vector2) -> Vector3:
+	return (xf.basis * (out * n.y + Vector3.UP * n.x)).normalized()
+
+
+## A plain cylinder from a to b with softened edges.
+func rod(a: Vector3, b: Vector3, r: float, seg := 14, r2 := -1.0) -> void:
+	var l := a.distance_to(b)
+	var e := minf(r * 0.12, l * 0.2)
+	var s := r if r2 < 0.0 else r2
+	lathe([Vector2(0, 0), Vector2(0, r - e), Vector2(e, r), Vector2(l - e, s), Vector2(l, s - e), Vector2(l, 0)], along(a, b), seg)
+
+
+func box(size: Vector3, at: Vector3, bevel := 0.012, turn := Basis.IDENTITY) -> void:
+	var h := size * 0.5
+	var b := minf(bevel, minf(h.x, minf(h.y, h.z)) * 0.95)
+	var xf := Transform3D(turn, at)
+	# every corner has three points, one on each face
+	var p := func(s: Vector3, axis: int) -> Vector3:
+		var q := Vector3(h.x - b, h.y - b, h.z - b)
+		q[axis] = h[axis]
+		return xf * (q * s)
+	var nrm := func(s: Vector3, axis: int) -> Vector3:
+		var q := Vector3.ZERO
+		q[axis] = s[axis]
+		return turn * q
+	for axis in 3:
+		var u := (axis + 1) % 3
+		var w := (axis + 2) % 3
+		for e: float in [-1.0, 1.0]:
+			var pts := []
+			for c in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]:
+				var s := Vector3.ONE
+				s[axis] = e
+				s[u] = c[0]
+				s[w] = c[1]
+				pts.append(p.call(s, axis))
+			var n: Vector3 = nrm.call(Vector3.ONE * e, axis)
+			quad(pts, [n, n, n, n])
+			for f: float in [-1.0, 1.0]:        # the edge between the faces `axis` and `u`, running along w
+				var s0 := Vector3.ONE
+				s0[axis] = e
+				s0[u] = f
+				s0[w] = -1.0
+				var s1 := s0
+				s1[w] = 1.0
+				var na: Vector3 = nrm.call(s0, axis)
+				var nu: Vector3 = nrm.call(s0, u)
+				quad([p.call(s0, axis), p.call(s1, axis), p.call(s1, u), p.call(s0, u)], [na, na, nu, nu])
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			for sz in [-1.0, 1.0]:
+				var s := Vector3(sx, sy, sz)
+				tri(p.call(s, 0), p.call(s, 1), p.call(s, 2), nrm.call(s, 0), nrm.call(s, 1), nrm.call(s, 2))
+
+
+## An egg. xf scales and places a ball of radius 1; from .. to cut it along y (-1 .. 1).
+func ball(xf: Transform3D, seg := 16, rings := 10, from := -1.0, to := 1.0) -> void:
+	var nb := xf.basis.inverse().transposed()
+	for i in rings:
+		var a0 := lerpf(asin(from), asin(to), i / float(rings))
+		var a1 := lerpf(asin(from), asin(to), (i + 1) / float(rings))
+		for k in seg:
+			var q := []
+			for c in [[a0, k], [a0, k + 1], [a1, k + 1], [a1, k]]:
+				var t: float = c[1] * TAU / seg
+				q.append(Vector3(cos(c[0]) * cos(t), sin(c[0]), cos(c[0]) * sin(t)))
+			quad(q.map(func(x): return xf * x), q.map(func(x): return (nb * x).normalized()))
+
+
+## A skin over a row of outlines with the same number of points.
+func skin(rows: Array) -> void:
+	var ns := []
+	var middle := Vector3.ZERO
+	for r in rows:
+		for q in r:
+			middle += q / (rows.size() * r.size())
+	for i in rows.size():
+		var line := []
+		for k in rows[i].size():
+			var du: Vector3 = rows[mini(i + 1, rows.size() - 1)][k] - rows[maxi(i - 1, 0)][k]
+			var dv: Vector3 = rows[i][mini(k + 1, rows[i].size() - 1)] - rows[i][maxi(k - 1, 0)]
+			var n := du.cross(dv).normalized()
+			line.append(n if n.dot(rows[i][k] - middle) >= 0.0 else -n)
+		ns.append(line)
+	for i in rows.size() - 1:
+		for k in rows[i].size() - 1:
+			quad([rows[i][k], rows[i][k + 1], rows[i + 1][k + 1], rows[i + 1][k]], [ns[i][k], ns[i][k + 1], ns[i + 1][k + 1], ns[i + 1][k]])
+
+
+## A ring of radius R around the y axis of xf.
+func ring(xf: Transform3D, radius: float, r: float, seg := 28, sides := 8) -> void:
+	for i in seg:
+		for k in sides:
+			var q := []
+			var n := []
+			for c in [[i, k], [i + 1, k], [i + 1, k + 1], [i, k + 1]]:
+				var out := Vector3(cos(c[0] * TAU / seg), 0, sin(c[0] * TAU / seg))
+				var m := out * cos(c[1] * TAU / sides) + Vector3.UP * sin(c[1] * TAU / sides)
+				q.append(xf * (out * radius + m * r))
+				n.append((xf.basis * m).normalized())
+			quad(q, n)
+
+
+## A spring of height 1 along y, made to be drawn `drawn` metres long.
+func coil(radius: float, wire: float, turns: float, drawn: float) -> void:
+	var steps := int(turns * 14)
+	var sides := 6
+	var at := func(i: int, k: int) -> Array:
+		var a := i * TAU / 14.0
+		var out := Vector3(cos(a), 0, sin(a))
+		var m := out * cos(k * TAU / sides) + Vector3.UP * sin(k * TAU / sides)
+		return [out * radius + Vector3(m.x * wire, float(i) / steps + m.y * wire / drawn, m.z * wire), m]
+	for i in steps:
+		for k in sides:
+			var q := [at.call(i, k), at.call(i + 1, k), at.call(i + 1, k + 1), at.call(i, k + 1)]
+			quad(q.map(func(x): return x[0]), q.map(func(x): return x[1]))
+
+
+func triangles() -> int:
+	return _v.size() / 3
+
+
+func mesh(material: Material) -> ArrayMesh:
+	var a := []
+	a.resize(Mesh.ARRAY_MAX)
+	a[Mesh.ARRAY_VERTEX] = _v
+	a[Mesh.ARRAY_NORMAL] = _n
+	a[Mesh.ARRAY_COLOR] = _c
+	a[Mesh.ARRAY_TEX_UV] = _uv
+	a[Mesh.ARRAY_TEX_UV2] = _uv2
+	var st := SurfaceTool.new()
+	st.create_from_arrays(a)
+	st.index()
+	st.set_material(material)
+	return st.commit()
+
+
+func node(parent: Node3D, material: Material) -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	m.mesh = mesh(material)
+	parent.add_child(m)
+	return m

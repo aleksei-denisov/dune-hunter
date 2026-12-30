@@ -10,7 +10,7 @@ const LEVELS := 6             # 64 .. 2048 m
 const ROOTS := 2              # coarse tiles kept on every side
 const SPLIT := 1.15           # a tile splits when the camera is closer than this many sizes
 const ATTACH_PER_FRAME := 2
-enum {TUFT, BUSH, STONE}
+enum {TUFT, BUSH, STONE}      # plants come in three grades of detail: mesh = kind + 3 * level
 
 var field: WorldField
 var _at_once := clampi(OS.get_processor_count() - 2, 2, 6)     # tiles built at the same time
@@ -23,6 +23,8 @@ var _queue: Array = []
 var _last := Vector2(INF, INF)
 var _indices := PackedInt32Array()
 var _material: ShaderMaterial
+var plants := ShaderMaterial.new()       # shared by all grass, see plant.gdshader
+var _patches := FastNoiseLite.new()
 var _meshes: Array[ArrayMesh] = []
 
 
@@ -46,7 +48,11 @@ func _init(world: WorldField) -> void:
 		for x in side - 1:
 			var a := z * side + x
 			_indices.append_array([a, a + 1, a + side, a + 1, a + side + 1, a + side])
-	_meshes = [_blades(9, 0.22, 0.55, 0.035), _blades(22, 0.45, 0.95, 0.05), _stone()]
+	plants.shader = load("res://scripts/game/plant.gdshader")
+	_patches.seed = 21
+	_patches.frequency = 0.035
+	_patches.fractal_octaves = 3
+	_meshes = [_clump(32, 2, 0.0056, 1), _shrub(44, 10, 0.042, 2), _stone(), _clump(12, 1, 0.0110, 1), _shrub(24, 6, 0.065, 2), null, _clump(6, 1, 0.0200, 1), _shrub(12, 5, 0.095, 2)]
 
 
 func ready_ratio() -> float:
@@ -150,19 +156,49 @@ func _attach(k: Vector3i, out: Array) -> void:
 	_tiles[k] = node
 	_place(k)
 	for list in out[1]:
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		mm.mesh = _meshes[list[0]]
-		mm.instance_count = list[1].size()
-		for i in list[1].size():
-			mm.set_instance_transform(i, list[1][i])
-			mm.set_instance_color(i, list[2][i])
-		var inst := MultiMeshInstance3D.new()
-		inst.multimesh = mm
-		if list[0] != STONE or k.x > 0:
+		var kind: int = list[0]
+		var inst := _many(_meshes[kind], kind != STONE, list[1])
+		if k.x > 0 or kind == TUFT:
 			inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		node.add_child(inst)
+		if kind == TUFT:
+			# a few broad blades are enough for the shadow
+			var shade := _many(_meshes[TUFT + 6], true, list[1])
+			shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			node.add_child(shade)
+
+
+static func _many(mesh: Mesh, plant: bool, data: PackedFloat32Array) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = not plant
+	mm.use_custom_data = plant
+	mm.mesh = mesh
+	mm.instance_count = data.size() / 16
+	mm.buffer = data
+	var inst := MultiMeshInstance3D.new()
+	inst.multimesh = mm
+	return inst
+
+
+## Places and colours the way the graphics card wants them: 16 numbers each.
+static func _packed(at: Array, colors: Array) -> PackedFloat32Array:
+	var data := PackedFloat32Array()
+	data.resize(at.size() * 16)
+	for i in at.size():
+		var t: Transform3D = at[i]
+		var c: Color = colors[i]
+		var o := i * 16
+		for row in 3:
+			data[o + row * 4] = t.basis.x[row]
+			data[o + row * 4 + 1] = t.basis.y[row]
+			data[o + row * 4 + 2] = t.basis.z[row]
+			data[o + row * 4 + 3] = t.origin[row]
+		data[o + 12] = c.r
+		data[o + 13] = c.g
+		data[o + 14] = c.b
+		data[o + 15] = c.a
+	return data
 
 
 ## Old tiles stay until everything that replaces them is there, so no holes.
@@ -279,19 +315,29 @@ func _build(k: Vector3i, out: Array) -> void:
 		arrays[Mesh.ARRAY_CUSTOM2] = kinds
 	arrays[Mesh.ARRAY_INDEX] = _indices
 	out.append(arrays)
-	out.append(_scatter(k, x0, z0, size) if k.x < 3 else [])
+	out.append(_scatter(k, x0, z0, size, h) if k.x < 3 else [])
 
 
-## Grass, bushes and the boulders the wheels feel: [mesh index, transforms, colours].
-func _scatter(k: Vector3i, x0: float, z0: float, size: float) -> Array:
-	var lists := [[TUFT, [], []], [BUSH, [], []], [STONE, [], []]]
+## Height of the drawn ground inside a tile.
+static func _drawn(h: PackedFloat32Array, size: float, x: float, z: float) -> float:
+	var side := QUADS + 3
+	var u := clampf(x / size * QUADS, 0.0, QUADS - 0.001)
+	var v := clampf(z / size * QUADS, 0.0, QUADS - 0.001)
+	var c := (int(v) + 1) * side + int(u) + 1
+	return lerpf(lerpf(h[c], h[c + 1], u - int(u)), lerpf(h[c + side], h[c + side + 1], u - int(u)), v - int(v))
+
+
+## Grass, bushes and the boulders the wheels feel: [mesh index, packed places and colours].
+func _scatter(k: Vector3i, x0: float, z0: float, size: float, h: PackedFloat32Array) -> Array:
+	var lists := [[TUFT + 3 * k.x, [], []], [BUSH + 3 * k.x, [], []], [STONE, [], []]]
 	var rng := RandomNumberGenerator.new()
 	var cells := 1 << k.x
 	for cz in cells:
 		for cx in cells:
 			rng.seed = hash(Vector2i(k.y * cells + cx, k.z * cells + cz))
 			var w := field.regions(x0 + (cx + 0.5) * BASE, z0 + (cz + 0.5) * BASE)
-			var tries := int(12 + 75 * w[WorldField.STEPPE] + 10 * w[WorldField.ROCKY])
+			# further away the same plants, only fewer of them
+			var tries := int((40 + 800 * w[WorldField.STEPPE] + 70 * w[WorldField.ROCKY] + 40 * w[WorldField.CANYON]) * [1.0, 0.40, 0.13][k.x])
 			for i in tries:
 				var x := (cx + rng.randf()) * BASE
 				var z := (cz + rng.randf()) * BASE
@@ -303,16 +349,29 @@ func _scatter(k: Vector3i, x0: float, z0: float, size: float) -> Array:
 				var chance := at[WorldField.STEPPE] + 0.5 * at[WorldField.ROCKY] + 0.45 * at[WorldField.CANYON] + 0.4 * at[WorldField.MOUNTAINS]
 				if at[WorldField.DUNES] > 0.3:
 					chance += at[WorldField.DUNES] * (1.0 if field.dunes.softness(x0 + x, z0 + z) < 0.34 else 0.0)
-				var r := field.roads(x0 + x, z0 + z)
-				if luck > chance or r.near < 6.0:
+				chance *= 1.25 * smoothstep(-0.12, 0.25, _patches.get_noise_2d(x0 + x, z0 + z))
+				if luck > chance:
 					continue
-				var y := field.bare_height(x0 + x, z0 + z)
-				if at[WorldField.MOUNTAINS] > 0.5 and y > 80.0:
+				var r := field.roads(x0 + x, z0 + z)
+				if r.near < 5.0 or (r.near < 7.0 and s > 0.8):
+					continue
+				if at[WorldField.MOUNTAINS] > 0.5 and _drawn(h, size, x, z) > 80.0:
 					continue
 				var green := at[WorldField.STEPPE]
-				var list: Array = lists[1] if luck < chance * 0.16 else lists[0]
-				list[1].append(Transform3D(Basis(Vector3.UP, a).scaled(Vector3.ONE * s), Vector3(x, y - 0.03, z)))
-				list[2].append(Color("8a7b3f").lerp(Color("7f8a3a"), green * rng.randf()).srgb_to_linear())
+				var bush := luck < chance * (0.02 + 0.10 * (1.0 - green))
+				var list: Array = lists[1] if bush else lists[0]
+				# grass grows in company
+				rng.seed = hash(Vector4(cx + k.y * cells, cz + k.z * cells, i, 1))
+				for m in 1 if bush else 1 + int(rng.randf() * (3.0 + 10.0 * green)):
+					var q := Vector2(x, z)
+					var t := s
+					if m > 0:
+						q += Vector2.from_angle(rng.randf() * TAU) * sqrt(rng.randf()) * 1.9
+						t *= rng.randf_range(0.55, 1.05)
+						q = q.clamp(Vector2.ZERO, Vector2(size, size))
+					list[1].append(Transform3D(Basis(Vector3.UP, a + m * 2.4).scaled(Vector3.ONE * t), Vector3(q.x, _drawn(h, size, q.x, q.y) - 0.02, q.y)))
+					list[2].append(Color(rng.randf(), green, rng.randf()))
+				rng.seed = hash(Vector4(cx + k.y * cells, cz + k.z * cells, i, 2))
 	var b := WorldField.BOULDER
 	for cz in range(floori(z0 / b), floori((z0 + size) / b) + 1):
 		for cx in range(floori(x0 / b), floori((x0 + size) / b) + 1):
@@ -329,24 +388,69 @@ func _scatter(k: Vector3i, x0: float, z0: float, size: float) -> Array:
 			var basis_ := Basis(Vector3(st.z, -st.z * n.x / n.y, 0), Vector3(0, tall, 0), Vector3(0, -st.z * n.z / n.y, st.z))
 			lists[2][1].append(Transform3D(basis_, Vector3(st.x - x0, field.bare_height(st.x, st.y), st.y - z0)))
 			lists[2][2].append((Color("8d857a").lerp(Color("a85a38"), w[WorldField.CANYON]) * (0.8 + 0.4 * st.w)).srgb_to_linear())
-	return lists.filter(func(l): return not l[1].is_empty())
+	return lists.filter(func(l): return not l[1].is_empty()).map(func(l): return [l[0], _packed(l[1], l[2])])
 
 
-static func _blades(count: int, spread: float, tall: float, wide: float) -> ArrayMesh:
+## One tuft: blades that lean outwards and droop, a few of them stalks with ears.
+func _clump(count: int, parts: int, wide: float, luck: int) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = luck
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for i in count:
-		var a := i * TAU / count * 1.0 + (i % 2) * 0.3
+		var a := rng.randf() * TAU
 		var out := Vector3(cos(a), 0, sin(a))
-		var w := Vector3(-out.z, 0, out.x) * wide
-		st.set_normal(Vector3.UP)
-		st.add_vertex(out * 0.05 - w)
-		st.add_vertex(out * 0.05 + w)
-		st.add_vertex(out * (spread + 0.1 * (i % 3)) + Vector3.UP * tall * (1.0 - 0.18 * (i % 3)))
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	st.set_material(m)
+		var foot := out.rotated(Vector3.UP, rng.randf_range(-1.0, 1.0)) * 0.10 * sqrt(rng.randf())
+		var tall := 0.62 * rng.randf_range(0.45, 1.0)
+		var lean := rng.randf_range(0.15, 0.9)
+		var half := Vector3(-out.z, 0, out.x) * wide * rng.randf_range(0.7, 1.2)
+		var shade := rng.randf()
+		var at := func(t: float, e: float) -> void:
+			var bow := lean * t * t * 0.55
+			var tip := t >= 0.999
+			var p := foot + out * bow * tall + Vector3.UP * tall * (t - 0.28 * lean * t * t)
+			var w := Vector3.ZERO if tip else half * (1.0 - 0.6 * t) * e
+			st.set_normal((Vector3.UP * (0.5 + 0.5 * bow) - out * (0.6 - t * 0.5) + half.normalized() * e * 0.4).normalized())
+			st.set_color(Color(shade, t, 0.0))
+			st.set_uv(Vector2(w.x, w.z))
+			st.set_uv2(Vector2(foot.x, foot.z))
+			st.add_vertex(p + w)
+		for k in parts:
+			var t0 := float(k) / parts
+			var t1 := float(k + 1) / parts
+			for v in [[t0, -1.0], [t0, 1.0], [t1, 1.0]] + ([] if k == parts - 1 else [[t0, -1.0], [t1, 1.0], [t1, -1.0]]):
+				at.call(v[0], v[1])
+	st.set_material(plants)
+	return st.commit()
+
+
+func _shrub(twigs: int, leaves: int, leaf: float, luck: int) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = luck
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_uv(Vector2.ZERO)
+	st.set_uv2(Vector2.ZERO)
+	var any := func() -> Vector3: return Vector3(rng.randfn(), rng.randfn(), rng.randfn())
+	for i in twigs:
+		var a := rng.randf() * TAU
+		var out := rng.randf_range(0.25, 1.0)
+		var tip := Vector3(cos(a), 0, sin(a)) * out * 0.62 + Vector3.UP * rng.randf_range(0.30, 0.85) * sqrt(1.15 - out * out * 0.8)
+		var side := tip.cross(Vector3(0.3, 1, 0.2)).normalized() * 0.006
+		for v in [-side, side, tip]:
+			st.set_normal(side.cross(tip).normalized())
+			st.set_color(Color(0.2, clampf(v.y, 0, 1), 1.0))
+			st.add_vertex(v)
+		for k in leaves:
+			var t := rng.randf_range(0.35, 1.0)
+			var c: Vector3 = tip * t + any.call() * 0.05
+			var u: Vector3 = any.call().normalized() * leaf
+			var w := u.cross(any.call()).normalized() * leaf * 0.35
+			st.set_normal((c.normalized() + u.cross(w).normalized() * 0.5).normalized())
+			st.set_color(Color(rng.randf(), clampf(0.35 + 0.65 * t, 0, 1), 0.5))
+			for v in [Vector3.ZERO, u * 0.5 + w, u, Vector3.ZERO, u, u * 0.5 - w]:
+				st.add_vertex(Vector3(c.x, maxf(c.y, 0.02), c.z) + v)
+	st.set_material(plants)
 	return st.commit()
 
 

@@ -11,6 +11,7 @@ var _burst: GPUParticles3D
 var _ruts: MultiMesh
 var _rut_node: MultiMeshInstance3D
 var _next := 0
+static var _puff_tex: ImageTexture
 var _last: Array = [null, null, null, null]
 
 
@@ -34,10 +35,9 @@ func _init(car: BuggySim) -> void:
 	add_child(_burst)
 	var quad := PlaneMesh.new()
 	quad.size = Vector2(1, 1)
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var m := ShaderMaterial.new()
+	m.shader = load("res://scripts/game/rut.gdshader")
+	m.render_priority = -1        # dust is drawn over the tracks
 	quad.material = m
 	_ruts = MultiMesh.new()
 	_ruts.transform_format = MultiMesh.TRANSFORM_3D
@@ -54,18 +54,9 @@ func _init(car: BuggySim) -> void:
 
 
 func _emitter(rear: bool) -> GPUParticles3D:
-	var tex := GradientTexture2D.new()
-	tex.fill = GradientTexture2D.FILL_RADIAL
-	tex.fill_from = Vector2(0.5, 0.5)
-	tex.fill_to = Vector2(0.5, 0.0)
-	tex.width = 64
-	tex.height = 64
-	var g := Gradient.new()
-	g.set_color(0, Color(1, 1, 1, 0.75))
-	g.set_color(1, Color(1, 1, 1, 0))
-	tex.gradient = g
 	var mat := StandardMaterial3D.new()
-	mat.albedo_texture = tex
+	mat.albedo_texture = _puff()
+	mat.albedo_color = Color(1.25, 1.18, 1.08)
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -80,33 +71,57 @@ func _emitter(rear: bool) -> GPUParticles3D:
 	pm.spread = 16.0
 	pm.initial_velocity_min = 2.0
 	pm.initial_velocity_max = 5.0
-	pm.gravity = Vector3(0, -5.0, 0)
+	pm.gravity = Vector3(0, -2.2, 0)
 	pm.damping_min = 0.8
 	pm.damping_max = 1.6
-	pm.scale_min = 0.5
-	pm.scale_max = 1.3
+	pm.scale_min = 0.6
+	pm.scale_max = 1.7
+	pm.angle_min = -180.0
+	pm.angle_max = 180.0
+	pm.angular_velocity_min = -25.0
+	pm.angular_velocity_max = 25.0
 	var grow := Curve.new()
 	grow.add_point(Vector2(0, 0.35))
-	grow.add_point(Vector2(1, 1.8))
-	grow.max_value = 2.0
+	grow.max_value = 4.0
+	grow.add_point(Vector2(1, 3.4))
 	var ct := CurveTexture.new()
 	ct.curve = grow
 	pm.scale_curve = ct
 	var fade := Gradient.new()
-	fade.set_color(0, Color(1, 1, 1, 0.7))
+	fade.set_color(0, Color(1, 1, 1, 0.55))
 	fade.set_color(1, Color(1, 1, 1, 0.0))
 	var ft := GradientTexture1D.new()
 	ft.gradient = fade
 	pm.color_ramp = ft
 	var e := GPUParticles3D.new()
 	e.amount = 130 if rear else 45
-	e.lifetime = 1.1
+	e.lifetime = 1.9 if rear else 1.1
 	e.process_material = pm
 	e.draw_pass_1 = quad
 	e.amount_ratio = 0.0
 	e.visibility_aabb = AABB(Vector3(-25, -10, -25), Vector3(50, 25, 50))
 	e.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return e
+
+
+## A ragged ball of dust.
+static func _puff() -> ImageTexture:
+	if _puff_tex:
+		return _puff_tex
+	var n := FastNoiseLite.new()
+	n.seed = 5
+	n.frequency = 0.035
+	n.fractal_octaves = 4
+	var img := Image.create(96, 96, true, Image.FORMAT_RGBA8)
+	for y in 96:
+		for x in 96:
+			var d := Vector2(x - 47.5, y - 47.5).length() / 48.0
+			var a := smoothstep(1.0, 0.15, d + 0.55 * n.get_noise_2d(x, y)) * smoothstep(1.0, 0.8, d)
+			var shade := 0.88 + 0.12 * smoothstep(80.0, 15.0, y) + 0.12 * n.get_noise_2d(x + 200, y)
+			img.set_pixel(x, y, Color(shade, shade, shade, a * 0.8))
+	img.generate_mipmaps()
+	_puff_tex = ImageTexture.create_from_image(img)
+	return _puff_tex
 
 
 func rebase(dx: float, dz: float) -> void:
@@ -166,11 +181,11 @@ func _rut(i: int, on: bool, hub: Vector3) -> void:
 	var s := sim.surfaces[i]
 	var loose := clampf((s.roll - 0.4) / 0.5, 0.0, 1.0)
 	var slide := clampf(absf(sim.slip_speed[i]) / 5.0 + absf(sin(sim.alpha[i])) * sim.speed() / 9.0 - 0.25, 0.0, 1.0)
-	var mark := Color(s.color.darkened(0.7), 0.42 * loose) if loose > 0.15 else Color(0.03, 0.03, 0.03, 0.55 * slide)
+	var mark := Color(s.color.lerp(Color(0.30, 0.21, 0.13), 0.45) * 0.62, 0.75 * loose) if loose > 0.15 else Color(0.03, 0.03, 0.03, 0.55 * slide)
 	if length < 4.0 and mark.a > 0.03:
 		var n := sim.ground.normal(x, z)
 		var side := d.normalized().cross(n).normalized()
-		var width := 0.20 if i < 2 else 0.34
+		var width := 0.30 if i < 2 else 0.48
 		_ruts.set_instance_transform(_next, Transform3D(Basis(side * width, n, -d), (here + _last[i]) * 0.5))
 		_ruts.set_instance_color(_next, mark)
 		_next = (_next + 1) % RUTS

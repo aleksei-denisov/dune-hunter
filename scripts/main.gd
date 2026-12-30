@@ -9,6 +9,7 @@ var sim: BuggySim
 var view: BuggyView
 var terrain: Terrain
 var effects: SandEffects
+var trample: Trample
 var sound: BuggySound
 var hud: Hud
 var map: MiniMap
@@ -52,6 +53,9 @@ func _ready() -> void:
 	add_child(terrain)
 	view = BuggyView.new(sim)
 	add_child(view)
+	trample = Trample.new(sim)
+	add_child(trample)
+	terrain.plants.set_shader_parameter("trample", trample.get_texture())
 	effects = SandEffects.new(sim)
 	add_child(effects)
 	sound = BuggySound.new()
@@ -192,8 +196,10 @@ func _rebase(dx: float, dz: float) -> void:
 func _process(dt: float) -> void:
 	_time += dt
 	view.draw(Engine.get_physics_interpolation_fraction())
+	view.live(dt)
 	terrain.update(sim.world_x(), sim.world_z())
 	effects.update()
+	_bend_grass(dt)
 	sound.update(sim, dt)
 	_camera(dt)
 	hud.camera_name = CAMERAS[cam_mode]
@@ -216,8 +222,19 @@ func _process(dt: float) -> void:
 		get_tree().quit()
 
 
+## The grass shader has to know where the buggy is and what it has run over.
+func _bend_grass(dt: float) -> void:
+	trample.update(dt)
+	var way := Vector2(sim.vel.x, sim.vel.z)
+	var nose := Vector2(-sim.basis.z.x, -sim.basis.z.z)
+	terrain.plants.set_shader_parameter("heading", way.normalized() if way.length() > 0.5 else nose.normalized())
+	terrain.plants.set_shader_parameter("origin", Vector2(fposmod(sim.origin_x, Trample.SPAN), fposmod(sim.origin_z, Trample.SPAN)))
+	terrain.plants.set_shader_parameter("to_car", view.to_car)
+
+
 func _camera(dt: float) -> void:
 	var at := view.position
+	view.from_inside(cam_mode == 2)
 	if cam_mode == 2:
 		camera.fov = 80.0
 		# the driver's head: it nods and sways with the loads
