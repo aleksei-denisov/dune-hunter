@@ -96,7 +96,7 @@ func _ready() -> void:
 	trample = Trample.new(sim)
 	add_child(trample)
 	terrain.plants.set_shader_parameter("trample", trample.get_texture())
-	effects = SandEffects.new(sim)
+	effects = SandEffects.new(sim, view.grain)
 	add_child(effects)
 	sound = BuggySound.new()
 	add_child(sound)
@@ -450,7 +450,7 @@ func _from_inside(dt: float) -> void:
 	_shake = move_toward(_shake, 0.0, dt * 0.5)
 	camera.fov = lerpf(69.0, 76.0, smoothstep(5.0, 38.0, sim.speed()))
 	var lens := goggles.material as ShaderMaterial
-	lens.shader = _wet_glass if Look.rain > 0.0 else _dry_glass
+	lens.shader = _wet_glass if Look.rain > 0.0 or d.water > 0.01 else _dry_glass
 	lens.set_shader_parameter("film", d.goggles)
 	lens.set_shader_parameter("slip", d.slip())
 	# what touches the goggles is too near for the eye to be sharp
@@ -464,12 +464,13 @@ func _from_inside(dt: float) -> void:
 		var half := Driver.LENS * tan(deg_to_rad(camera.fov) * 0.5) * goggles.size.x / maxf(goggles.size.y, 1.0)
 		front = 0.5 + 0.5 * (d.rub().x + 0.022) / half
 	lens.set_shader_parameter("aspect", goggles.size.x / maxf(goggles.size.y, 1.0))
-	lens.set_shader_parameter("rain", Look.rain)
+	lens.set_shader_parameter("rain", minf(Look.rain * (0.75 + 0.35 * d.quick) + 0.6 * d.water, 1.3))
+	lens.set_shader_parameter("water", d.water)
 	lens.set_shader_parameter("seconds", fmod(_time, 600.0))
 	lens.set_shader_parameter("light", Vector3(Look.day.r, Look.day.g, Look.day.b))
 	var c := view.dust_color()
 	lens.set_shader_parameter("dust_color", Vector3(c.r, c.g, c.b))
-	glass.update(dt, d.goggles, d.clods, front, d.quick, c, Look.rain)
+	glass.update(dt, d.goggles, d.clods, front, d.quick, c, Look.rain, d.water)
 	lens.set_shader_parameter("dirt", glass.picture())
 	var to_sun := Look.to_sun
 	var facing := -camera.basis.z.dot(to_sun)

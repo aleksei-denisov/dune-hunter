@@ -860,6 +860,9 @@ func live(dt: float) -> void:
 		return
 	var up := 0.0
 	var thrown := 0.0
+	var mud := 0.0               # wet earth off all wheels, and off the front ones towards the driver
+	var at_face := 0.0
+	var splash := 0.0
 	var seen := Color(0, 0, 0)
 	var touching := 0
 	for i in 4:
@@ -869,14 +872,20 @@ func live(dt: float) -> void:
 		touching += 1
 		seen += s.color
 		thrown += s.dust * clampf(absf(sim.slip_speed[i]) / 7.0 + sim.speed() / 40.0, 0.0, 1.2) * 0.25
+		if sim.ground.wet > 0.0:
+			var m := s.mud(sim.ground.wet) * clampf(absf(sim.slip_speed[i]) / 7.0 + sim.speed() / 22.0, 0.0, 1.3)
+			mud += m * 0.25
+			if i < 2:
+				at_face += m * 0.5
+				splash += 0.5 * (s.pool * smoothstep(4.0, 14.0, sim.speed()) + 0.12 * s.film * smoothstep(12.0, 28.0, sim.speed()))
 		up += s.dust * clampf(sim.speed() / 22.0 + absf(sim.slip_speed[i]) / 12.0, 0.0, 1.6) * 0.25
 	up = up * (1.0 - 0.6 * Look.wet) + 0.9 * Look.storm
 	if touching > 0:
 		seen = seen / touching
 		if up > 0.05:
-			var c := seen.lerp(Color(0.62, 0.52, 0.40), 0.25) * 0.80
+			var c := seen.lerp(Color(0.62, 0.52, 0.40), 0.25) * (0.80 - 0.32 * Look.wet)
 			_dust_color = _dust_color.lerp(c, 1.0 - exp(-dt * up * 0.10))
-		dust += (1.0 - dust) * up * dt * 0.030
+		dust += (1.0 - dust) * (up + 1.6 * mud) * dt * 0.030
 		if up < 0.05 and sim.speed() > 14.0:       # clean tarmac: the wind takes the loose part
 			dust = move_toward(dust, minf(dust, 0.30), dt * 0.012)
 	if sim.landing > 2.0:
@@ -885,11 +894,11 @@ func live(dt: float) -> void:
 	# lumps stick while the wheels dig slowly, more so when it is wet, and speed takes them off again
 	clods.sim = sim
 	var fast := smoothstep(4.0, 16.0, sim.speed())
-	clods.throw_on(thrown * (1.0 - 0.92 * fast) * (0.045 + 0.09 * Look.wet) * dt, _dust_color.darkened(0.30 + 0.30 * Look.wet))
+	clods.throw_on((thrown * (1.0 - 0.92 * fast) * 0.045 + mud * (1.0 - 0.6 * fast) * 0.20) * dt, _dust_color.darkened(0.30 + 0.30 * Look.wet))
 	var jolt := minf(sim.landing * 0.035, 0.4) if sim.landing > 2.0 else (0.04 if sim.bottomed > 1.5 else 0.0)
 	clods.shake_off(0.11 * smoothstep(8.0, 30.0, sim.speed()) * dt + jolt, global_transform * _shell.transform)
 	clods.live(dt)
-	driver.live(dt, up + minf(sim.landing * 0.2, 2.0))
+	driver.live(dt, up + minf(sim.landing * 0.2, 2.0), minf(at_face, 1.0), minf(splash, 1.0))
 	gauges.live(dt)
 
 

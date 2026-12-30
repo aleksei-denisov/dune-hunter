@@ -69,6 +69,7 @@ func _go() -> void:
 	var fast := _dirt(man, sim, 25.0)
 	check(slow.y > fast.y * 2.0 and fast.x > slow.x, "lumps %.2f at 7 km/h and %.2f at 90, dust %.2f and %.2f" % [slow.y, fast.y, slow.x, fast.x])
 	_lumps(sim, view)
+	_rain(man, view, sim)
 	_scales()
 	_winding(man, sim, view)
 	_pace()
@@ -84,6 +85,41 @@ func _dirt(man: Driver, sim: BuggySim, speed: float) -> Vector2:
 		man.live(1.0 / 60.0, 1.0)
 	sim.vel = Vector3.ZERO
 	return Vector2(man.goggles, man.clods)
+
+
+## Mud and water from the wheels: how much of both reaches the visor.
+func _rain(man: Driver, view: BuggyView, sim: BuggySim) -> void:
+	man.goggles = 0.0
+	man.clods = 0.0
+	for i in 15 * 60:
+		man.live(1.0 / 60.0, 0.1, 0.7, 0.0)
+	var mud := man.clods
+	man.water = 0.0
+	for i in 12:
+		man.live(1.0 / 60.0, 0.0, 0.0, 1.0)
+	var gush := man.water
+	for i in 90:
+		man.live(1.0 / 60.0, 0.0, 0.0, 0.0)
+	check(mud > 0.3 and gush > 0.6 and man.water < 0.15 and man.clods < mud, "wet earth hits the visor (%.2f), a puddle pours over it (%.2f), runs off (%.2f) and rinses it (%.2f)" % [mud, gush, man.water, man.clods])
+	check(WorldField.CLAY.mud(1.0) > WorldField.GRAVEL.mud(1.0) and WorldField.TARMAC.mud(1.0) == 0.0 and WorldField.CLAY.mud(0.0) == 0.0, "mud comes from wet clay, not from asphalt and not when dry")
+	# the same drive over a lake bed, dry and in the rain
+	var stuck := []
+	for wet in [0.0, 1.0]:
+		for i in Clods.MANY:
+			view.clods._grown[i] = 0.0
+		view.clods.held = 0
+		sim.ground.wet = wet
+		sim.vel = -sim.basis.z * 6.0
+		for i in 4:
+			WorldField._become(sim.surfaces[i], WorldField.CLAY)
+			sim.fz[i] = 3000.0
+			sim.slip_speed[i] = 4.0
+		for i in 20 * 20:
+			view.live(1.0 / 20.0)
+		stuck.append(view.clods.held)
+	sim.ground.wet = 0.0
+	sim.vel = Vector3.ZERO
+	check(stuck[1] > stuck[0] * 1.5, "twice the mud on the buggy in the rain (%d lumps, dry %d)" % [stuck[1], stuck[0]])
 
 
 ## Earth sticks to the buggy and comes off again, and what comes off lands and is gone.

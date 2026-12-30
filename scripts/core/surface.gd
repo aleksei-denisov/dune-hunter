@@ -20,6 +20,11 @@ var cover := 0.0      # sand blown over a road
 var name := "песок"
 
 
+## How much mud a wheel throws here in the rain: clay most, sand and gravel less, asphalt none.
+func mud(wet: float) -> float:
+	return wet * clampf(dust * (0.45 + 6.0 * rained.z), 0.0, 1.0)
+
+
 ## Turns the dry ground into wet ground. wet: 0 dry .. 1 after long rain.
 func soak(wet: float) -> void:
 	grip *= lerpf(1.0, rained.x, wet)

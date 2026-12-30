@@ -64,8 +64,8 @@ func picture() -> Texture2D:
 
 
 ## Every frame. front = how far the glove has cleaned (2 = it is not there), quick = 0 crawling
-## and digging .. 1 at speed, rain = 0 .. 1.
-func update(dt: float, film: float, lumps: float, front: float, quick: float, color: Color, rain: float) -> void:
+## and digging .. 1 at speed, rain and water = 0 .. 1.
+func update(dt: float, film: float, lumps: float, front: float, quick: float, color: Color, rain: float, water := 0.0) -> void:
 	var more := clampf(film - _film, 0.0, 1.0)
 	var more_lumps := clampf(lumps - _lumps, 0.0, 1.0)
 	_film = film
@@ -88,7 +88,7 @@ func update(dt: float, film: float, lumps: float, front: float, quick: float, co
 			return
 	else:
 		_front = 2.0
-		_wash += dt * rain
+		_wash += dt * (rain * 0.5 + water * 3.0)
 		if _wash > 0.8:               # water takes some of it down
 			_wash = 0.0
 			_turn_over(-1.0, -1.0, 0.965)

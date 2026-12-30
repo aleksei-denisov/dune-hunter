@@ -31,7 +31,7 @@ func _init(car: BuggySim, shell: Node3D, belly: float, wheels: Array, grain: Tex
 	var m := ShaderMaterial.new()
 	m.shader = load("res://scripts/game/clod.gdshader")
 	m.set_shader_parameter("grain", grain)
-	var mesh := _lump()
+	var mesh := lump()
 	mesh.surface_set_material(0, m)
 	_find_spots(shell, belly, wheels)
 	for part in [_on, _off]:
@@ -59,7 +59,7 @@ func _init(car: BuggySim, shell: Node3D, belly: float, wheels: Array, grain: Tex
 
 
 ## A ball with dents.
-static func _lump() -> ArrayMesh:
+static func lump() -> ArrayMesh:
 	var n := FastNoiseLite.new()
 	n.seed = 9
 	n.frequency = 0.9

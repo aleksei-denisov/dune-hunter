@@ -8,6 +8,7 @@ uniform sampler2D behind : hint_screen_texture, filter_linear, repeat_disable;  
 #endif
 uniform float film = 0.0;            // the finest dust, a veil all over
 uniform float rain = 0.0;            // drops on the glass
+uniform float water = 0.0;           // a gush from a puddle, running down
 uniform float seconds = 0.0;
 uniform vec3 light = vec3(1.0);      // of the day, on the dirt
 uniform vec2 slip = vec2(0.0);       // the goggles move on the face
@@ -15,6 +16,23 @@ uniform vec3 dust_color = vec3(0.6, 0.45, 0.3);
 uniform vec2 sun = vec2(0.5, 0.2);   // on the screen
 uniform float glare = 0.0;           // 1 = looking into the sun
 uniform float aspect = 1.78;
+
+#ifdef RAIN
+float h1(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+float waves(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h1(i), h1(i + vec2(1.0, 0.0)), f.x), mix(h1(i + vec2(0.0, 1.0)), h1(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// how thick the running water is: broad tongues, thinner threads in them
+float sheet(vec2 q) {
+	q.x += 0.25 * waves(q * 1.7 + 3.0);
+	return 0.62 * waves(vec2(q.x * 4.2, q.y * 1.3 - seconds * 1.5)) + 0.38 * waves(vec2(q.x * 13.0 + 7.0, q.y * 2.6 - seconds * 2.6));
+}
+#endif
 
 void fragment() {
 	vec2 at = UV - slip * 0.5;            // everything on the lens moves with it
@@ -37,7 +55,7 @@ void fragment() {
 	float a = max(cover, sheen * 0.16);
 	vec3 c = mix(rim, lit, cover / max(a, 0.001));
 #ifdef RAIN
-	if (rain > 0.01) {
+	if (rain > 0.01 || water > 0.01) {
 		// drops bend what is behind them; the big ones run down now and then
 		vec2 bend = vec2(0.0);
 		float wet = 0.0;
@@ -56,6 +74,15 @@ void fragment() {
 			float in_it = smoothstep(size, size * 0.72, length(f));
 			bend -= f / max(size, 0.01) * in_it * (i == 0 ? 0.045 : 0.022);
 			wet = max(wet, in_it);
+		}
+		if (water > 0.01) {
+			vec2 q = vec2(at.x * aspect, at.y);
+			float need = mix(0.86, 0.30, sqrt(water));
+			float t0 = sheet(q);
+			float in_it = smoothstep(need, need + 0.16, t0);
+			vec2 slope = vec2(sheet(q + vec2(0.012, 0.0)) - t0, sheet(q + vec2(0.0, 0.012)) - t0);
+			bend += slope * 0.16 * in_it;
+			wet = max(wet, in_it * 0.85);
 		}
 		if (wet > 0.01) {
 			vec3 seen = textureLod(behind, clamp(SCREEN_UV + bend * vec2(1.0, 1.4), 0.0, 1.0), 0.0).rgb;
