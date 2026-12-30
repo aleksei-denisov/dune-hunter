@@ -20,9 +20,10 @@ const UPPER := 0.300                               # m, bones of the arm
 const FORE := 0.275
 const THIGH := 0.47
 const SHIN := 0.46
-const WRIST := Vector3(0.040, 0.060, 0.078)        # from the middle of the fist, z down the bar
-const BACK := 0.95                                 # rad, holding the rim the back of the hand turns to the driver by this
-const LOW := 0.45                                  # rad below the middle of the wheel
+const WRIST := Vector3(0.037, 0.058, 0.066)        # from the middle of the fist, z down the bar
+const BACK := 0.92                                 # rad, holding the rim the back of the hand turns to the driver by this
+const SLANT := 0.75                                # rad, the bar runs aslant through the palm, from the first finger to the heel
+const LOW := -0.10                                 # rad below the middle of the wheel
 
 var sim: BuggySim
 var look := Vector2.ZERO          # rad, where the player turns the head: right, up
@@ -308,16 +309,47 @@ func _sleeve(k: Parts, r: Array, joint: float, folds: float, seed_ := 0.0) -> vo
 func _arm(s: float) -> Array:
 	var k := Parts.new()
 	k.use(SUIT, 0.90, 0.0, 0.05)
-	_sleeve(k, [[-0.02, 0.062], [0.08, 0.060], [0.20, 0.054], [UPPER, 0.050], [UPPER + 0.07, 0.049], [UPPER + 0.16, 0.043], [UPPER + FORE - 0.035, 0.036]], UPPER, 0.030, s)
+	_sleeve(k, [[-0.02, 0.062], [0.08, 0.060], [0.20, 0.054], [UPPER, 0.050], [UPPER + 0.07, 0.049], [UPPER + 0.16, 0.043], [UPPER + FORE - 0.050, 0.0345]], UPPER, 0.030, s)
 	k.use(WHITE, 0.88)
 	k.lathe([Vector2(0.10, 0.0590), Vector2(0.102, 0.0625), Vector2(0.128, 0.0610), Vector2(0.130, 0.0570)], Transform3D.IDENTITY, 28)
 	# gauntlet of the glove over the cuff
 	var f := UPPER + FORE
 	k.use(LEATHER, 0.62)
-	k.lathe([Vector2(f - 0.075, 0.0385), Vector2(f - 0.074, 0.0430), Vector2(f - 0.045, 0.0395), Vector2(f - 0.020, 0.0335), Vector2(f + 0.004, 0.0300), Vector2(f + 0.022, 0.0270), Vector2(f + 0.030, 0.018)], Transform3D.IDENTITY, 28, true)
+	k.lathe([Vector2(f - 0.066, 0.0340), Vector2(f - 0.065, 0.0375), Vector2(f - 0.045, 0.0350), Vector2(f - 0.022, 0.0300), Vector2(f + 0.004, 0.0265), Vector2(f + 0.018, 0.0230), Vector2(f + 0.026, 0.014)], Transform3D.IDENTITY, 28, true)
 	k.use(RED, 0.6)
-	k.lathe([Vector2(f - 0.036, 0.0360), Vector2(f - 0.035, 0.0398), Vector2(f - 0.017, 0.0358), Vector2(f - 0.016, 0.0320)], Transform3D.IDENTITY, 28)
+	k.lathe([Vector2(f - 0.034, 0.0320), Vector2(f - 0.033, 0.0342), Vector2(f - 0.018, 0.0308), Vector2(f - 0.017, 0.0280)], Transform3D.IDENTITY, 28)
 	return [k.limb(self, _mat, UPPER), _fist(s).node(self, _mat)]
+
+
+## One outline across the hand: u from the knuckles to the wrist, `half` its width and
+## thickness. `from`..`to` are the parts of the circle to draw, `off` lies over the skin.
+static func _hand_row(t: float, u: float, from := 0.0, to := TAU, off := 0.0, n := 28) -> Array:
+	const SHAPE := [[0.000, 0.0330, 0.0120, 0.0400], [0.012, 0.0365, 0.0165, 0.0425], [0.030, 0.0385, 0.0185, 0.0430], [0.050, 0.0390, 0.0200, 0.0415], [0.070, 0.0385, 0.0215, 0.0375], [0.088, 0.0375, 0.0215, 0.0315], [0.106, 0.0370, 0.0205, 0.0275], [0.122, 0.0370, 0.0200, 0.0260]]
+	var at := Vector2(-0.016, 0.0)      # y, z down the bar
+	var way := Vector2.RIGHT
+	var steps := 16
+	for i in steps:
+		var slant := lerpf(0.30, SLANT, smoothstep(0.0, 0.050, u * (i + 0.5) / steps))
+		at += Vector2(cos(slant), sin(slant)) * u / steps
+	var here := lerpf(0.30, SLANT, smoothstep(0.0, 0.050, u))
+	way = Vector2(cos(here), sin(here))
+	var j := 0
+	while j < SHAPE.size() - 2 and u > SHAPE[j + 1][0]:
+		j += 1
+	var f := clampf((u - SHAPE[j][0]) / (SHAPE[j + 1][0] - SHAPE[j][0]), 0.0, 1.0)
+	var x := lerpf(SHAPE[j][1], SHAPE[j + 1][1], f)
+	var thick := lerpf(SHAPE[j][2], SHAPE[j + 1][2], f)
+	var half := lerpf(SHAPE[j][3], SHAPE[j + 1][3], f)
+	var row := []
+	for i in n + 1:
+		var a := lerpf(from, to, float(i) / n)
+		var c := cos(a)
+		var w := signf(sin(a)) * pow(absf(sin(a)), 0.75)
+		# the back arches over the middle finger and falls off to the little one
+		var high := signf(c) * pow(absf(c), 0.85) * (thick + off) - 0.0035 * maxf(-w, 0.0) * maxf(c, 0.0)
+		var side := w * (half + off)
+		row.append(Vector3(x + high, at.x + way.y * side, (-at.y + way.x * side) * t))
+	return row
 
 
 ## A gloved hand closed around a bar. Origin in the bar, x out over the back of the hand,
@@ -326,55 +358,39 @@ func _fist(s: float) -> Parts:
 	var t := -s                   # sign of "up" along z
 	var k := Parts.new()
 	k.use(LEATHER, 0.62)
-	# palm and back of the hand: outlines from the knuckles to the wrist. The hand lies
-	# aslant over the bar: straight across it at the knuckles, half along it at the wrist
 	var rows := []
-	var at := Vector2(-0.016, 0.0)      # y, z down the bar
-	var last := 0.0
-	var pad := Transform3D.IDENTITY
-	for q in [[0.000, 0.032, 0.012, 0.041], [0.012, 0.037, 0.017, 0.044], [0.030, 0.040, 0.020, 0.046], [0.050, 0.040, 0.022, 0.045], [0.070, 0.040, 0.0235, 0.040], [0.092, 0.040, 0.0235, 0.032], [0.112, 0.040, 0.021, 0.027]]:
-		var slant := 0.15 + 0.98 * smoothstep(0.0, 0.055, q[0])
-		var way := Vector2(cos(slant), sin(slant))
-		at += way * (q[0] - last)
-		last = q[0]
-		var across := Vector3(0.0, way.y, way.x * t)
-		var middle := Vector3(q[1], at.x, -at.y * t)
-		if q[0] == 0.050:
-			pad = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, way.x, -way.y * t), Vector3(0.0, way.y * t, way.x)), middle)
-		var row := []
-		for i in 25:
-			var a := TAU * i / 24
-			row.append(middle + Vector3(signf(cos(a)) * pow(absf(cos(a)), 0.8) * q[2], 0.0, 0.0) + across * (signf(sin(a)) * pow(absf(sin(a)), 0.7) * q[3]))
-		rows.append(row)
-	rows.reverse()
+	for i in 25:
+		rows.append(_hand_row(t, 0.122 * (24 - i) / 24.0))
 	k.skin(rows)
-	# four fingers over the outer side and around the back of the bar, tips against the palm
+	# four fingers: from the knuckles over the outer side, around the far side of the bar, tips in the palm
 	for i in 4:
-		var z: float = [0.0320, 0.0108, -0.0104, -0.0308][i] * t
+		var z: float = [0.0300, 0.0102, -0.0096, -0.0280][i] * t
 		var r: float = [0.0104, 0.0108, 0.0104, 0.0092][i]
-		var g: float = [0.98, 1.03, 0.99, 0.91][i]
-		var shift := 0.10 * z * t        # the row of knuckles runs across the hand, not across the bar
+		var g: float = [0.98, 1.03, 0.99, 0.90][i]
+		var shift := 0.31 * z * t        # the row of knuckles runs across the hand, not across the bar
 		var path := []
-		for p in [[0.046, 0.016, 1.0], [0.0425, -0.004, 1.0], [0.034, -0.0185, 0.8], [0.017, -0.0275, 0.4], [-0.003, -0.0275, 0.0], [-0.0195, -0.0190, 0.0], [-0.0262, -0.0035, 0.0], [-0.0205, 0.0100, 0.0]]:
-			path.append(Vector3(p[0] * g, p[1] * g + shift * p[2], z - 0.004 * p[2] * t * (i - 1.5) * -0.6))
-		k.use(LEATHER, 0.62)
-		_tube(k, path, [r * 1.10, r * 1.12, r * 1.06, r * 1.04, r, r, r * 0.95, r * 0.90])
-		# the knuckle itself, under the leather
-		k.ball(Transform3D(Basis(Vector3.BACK, 0.45).scaled(Vector3(0.0110, 0.0175, r * 1.05)), Vector3(0.0465 * g, 0.0010 + shift, path[1].z)), 18, 12)
-		k.use(Color("3a3b40"), 0.45)     # guards on the joints
-		k.ball(Transform3D(Basis(Vector3.BACK, 0.55).scaled(Vector3(0.0040, 0.0095, r * 0.70)), Vector3(0.0545 * g, -0.0045 * g + shift, path[1].z)), 12, 8)
-	# the thumb lies along the bar on the inner near side and points up it
-	k.use(LEATHER, 0.62)
-	_tube(k, [Vector3(0.038, 0.056, -0.052 * t), Vector3(0.034, 0.050, -0.022 * t), Vector3(0.026, 0.0435, 0.006 * t), Vector3(0.0155, 0.0365, 0.028 * t), Vector3(0.0065, 0.0305, 0.045 * t), Vector3(0.0000, 0.0275, 0.058 * t)],
-			[0.0200, 0.0205, 0.0165, 0.0135, 0.0125, 0.0112])
-	# the skin between it and the finger
-	_tube(k, [Vector3(0.036, 0.040, -0.010 * t), Vector3(0.036, 0.028, 0.012 * t), Vector3(0.037, 0.012, 0.030 * t)], [0.0190, 0.0165, 0.0125])
-	# padded back of the hand with a stripe
-	k.use(SUIT_DARK, 0.75)
-	k.box(Vector3(0.006, 0.040, 0.058), pad * Vector3(0.0210, 0.0, 0.0), 0.0028, pad.basis)
-	k.use(RED, 0.6)
-	for i in 3:
-		k.box(Vector3(0.004, 0.030, 0.008), pad * Vector3(0.0240, 0.0, (i - 1) * 0.017), 0.0018, pad.basis)
+		for q in [[0.0400, 0.020, 1.0], [0.0405, 0.000, 1.0], [0.0335, -0.0175, 0.75], [0.0170, -0.0270, 0.35], [-0.0030, -0.0270, 0.0], [-0.0165, -0.0205, 0.0], [-0.0230, -0.0105, 0.0]]:
+			path.append(Vector3(q[0] * g, q[1] * g + shift * q[2], z))
+		_tube(k, path, [r * 1.05, r * 1.14, r * 1.06, r * 1.08, r, r * 0.96, r * 0.88])
+		# the knuckle under the leather
+		k.ball(Transform3D(Basis(Vector3.BACK, 0.35).scaled(Vector3(0.0110, 0.0150, r * 1.02)), Vector3(0.0440 * g, 0.0010 + shift, z)), 18, 12)
+	# thumb: over the near side of the bar, bent at the joint, its tip hooked on the inner side
+	_tube(k, [Vector3(0.0360, 0.0660, -0.036 * t), Vector3(0.0330, 0.0560, -0.012 * t), Vector3(0.0270, 0.0450, 0.012 * t), Vector3(0.0130, 0.0370, 0.029 * t), Vector3(-0.0040, 0.0305, 0.037 * t), Vector3(-0.0170, 0.0215, 0.040 * t)],
+			[0.0180, 0.0190, 0.0165, 0.0138, 0.0128, 0.0110])
+	# the skin between it and the first finger
+	_tube(k, [Vector3(0.0340, 0.044, 0.000), Vector3(0.0340, 0.032, 0.016 * t), Vector3(0.0370, 0.014, 0.028 * t)], [0.0180, 0.0155, 0.0115])
+	# a sewn-on panel over the back with a stripe
+	k.use(SUIT_DARK, 0.78)
+	rows = []
+	for i in 9:
+		rows.append(_hand_row(t, lerpf(0.074, 0.030, i / 8.0), -0.95, 0.80, 0.0012, 14))
+	k.skin(rows)
+	k.use(RED, 0.65)
+	for band in [[-0.42, -0.20], [0.06, 0.28]]:
+		rows = []
+		for i in 9:
+			rows.append(_hand_row(t, lerpf(0.071, 0.033, i / 8.0), band[0], band[1], 0.0022, 6))
+		k.skin(rows)
 	return k
 
 
@@ -485,7 +501,7 @@ func pose(l: Vector3) -> void:
 func _hands() -> void:
 	for a in 2:
 		var s := -1.0 if a == 0 else 1.0
-		# at eight and four o'clock, above the ends of the lower spokes; in tight bends the rim slides through
+		# at nine and three o'clock, just above the side spokes; in tight bends the rim slides through
 		var turned := sim.steer * 2.6
 		var at := (PI - LOW if s < 0.0 else LOW) + clampf(turned, -0.85, 0.85) - turned
 		var out := Vector3(cos(at), 0.0, sin(at))
@@ -505,7 +521,7 @@ func _hands() -> void:
 		var shoulder := _body.transform * Vector3(SHOULDER.x * s, SHOULDER.y, SHOULDER.z)
 		# turn the fist around the bar: the forearm goes on where the back of the hand ends,
 		# the wrist only bent back as in any firm grip, so its back faces the driver
-		var way := Vector3(0.22 if s < 0.0 else 0.30, -1.0, 0.0)      # elbows hang; the left one has to stay inside the cage
+		var way := Vector3(0.0 if s < 0.0 else 0.12, -1.0, 0.0)      # elbows hang; the left one has to stay inside the cage
 		var to_elbow := grip.basis.inverse() * (_joint(shoulder, grip.origin, UPPER, FORE + 0.08, way) - grip.origin)
 		var away := (maxf(_shift, _pull) if s > 0.0 else _wipe)      # off the rim
 		var lean := lerpf(-BACK, clampf(atan2(to_elbow.x, to_elbow.y) * 0.6, -0.6, 0.6), away)

@@ -7,6 +7,7 @@ uniform sampler2D grain : repeat_enable, filter_linear_mipmap;
 uniform mat4 to_car;                 // world to the buggy's own frame, y = 0 at its belly
 uniform float dust = 0.0;            // 0 washed .. 1 a long day in the dunes
 uniform vec3 dust_color = vec3(0.5, 0.35, 0.2);
+uniform vec3 to_sun = vec3(0.0, 1.0, 0.0);
 uniform vec3 lit = vec3(0.0);        // light of the lamps of this part
 
 varying vec3 own;
@@ -56,7 +57,14 @@ void fragment() {
 		g += vec2(cos(q.x * 4200.0), cos(q.y * 4200.0)) * 0.09 * close * weave;
 		col *= 1.0 - 0.10 * weave * close * (0.5 + 0.5 * sin(q.x * 4200.0) * sin(q.y * 4200.0));
 		vec3 push = a.x > a.y && a.x > a.z ? ez * g.x + ey * g.y : (a.y > a.z ? ex * g.x + ez * g.y : ex * g.x + ey * g.y);
-		NORMAL = normalize(NORMAL - push * near * 0.8);
+		// a crease on the side away from the sun must not catch its light: the shadow map
+		// is too coarse there and lets it through in dots
+		vec3 sun = normalize((VIEW_MATRIX * vec4(to_sun, 0.0)).xyz);
+		float plain = dot(NORMAL, sun);
+		vec3 creased = normalize(NORMAL - push * near * 0.8);
+		float turned = dot(creased, sun);
+		float most = mix(min(plain, 0.0), turned, smoothstep(0.12, 0.50, plain));
+		NORMAL = normalize(creased - sun * max(turned - most, 0.0));
 	}
 
 	float up = normalize(up_n).y * (FRONT_FACING ? 1.0 : -1.0);
