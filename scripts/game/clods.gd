@@ -43,7 +43,7 @@ func _init(car: BuggySim, shell: Node3D, belly: float, wheels: Array, grain: Tex
 			part.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * 1e-4), Vector3(0, -50, 0)))
 			part.set_instance_color(i, Color.WHITE)
 	for i in MANY:
-		_size.append(0.015 + 0.066 * pow(_dice.randf(), 2.5))
+		_size.append(0.010 + 0.036 * pow(_dice.randf(), 2.2))
 		_grown.append(0.0)
 		_color.append(Color.WHITE)
 	var node := MultiMeshInstance3D.new()

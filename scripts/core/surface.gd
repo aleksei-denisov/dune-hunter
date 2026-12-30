@@ -25,6 +25,11 @@ func mud(wet: float) -> float:
 	return wet * clampf(dust * (0.45 + 6.0 * rained.z), 0.0, 1.0)
 
 
+## What packs onto the buggy: mud in the rain, and snow in any weather.
+func sticky(wet: float) -> float:
+	return maxf(mud(wet), 0.85 * snow)
+
+
 ## Turns the dry ground into wet ground. wet: 0 dry .. 1 after long rain.
 func soak(wet: float) -> void:
 	grip *= lerpf(1.0, rained.x, wet)

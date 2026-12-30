@@ -148,7 +148,7 @@ func _lumps(rear: bool) -> GPUParticles3D:
 	pm.damping_max = 1.5
 	pm.inherit_velocity_ratio = 0.5
 	pm.scale_min = 0.004
-	pm.scale_max = 0.024
+	pm.scale_max = 0.021
 	pm.angle_min = -180.0
 	pm.angle_max = 180.0
 	pm.angular_velocity_min = -500.0
@@ -159,7 +159,7 @@ func _lumps(rear: bool) -> GPUParticles3D:
 	var mesh := Clods.lump()
 	mesh.surface_set_material(0, _earth)
 	var e := GPUParticles3D.new()
-	e.amount = 340 if rear else 170
+	e.amount = 900 if rear else 420
 	e.lifetime = 1.1
 	e.randomness = 0.6
 	e.process_material = pm
@@ -266,9 +266,9 @@ func _splash(i: int, on: bool, slip: float, from: Transform3D) -> void:
 	var s := sim.surfaces[i]
 	var v := sim.speed()
 	var now := 0.0
-	if on and sim.ground.wet > 0.0:
+	if on and (sim.ground.wet > 0.0 or s.snow > 0.1):
 		now = maxf(s.pool * clampf(v / 11.0 + slip / 12.0, 0.0, 1.0), s.film * (0.40 * smoothstep(9.0, 28.0, v) + 0.25 * clampf(slip / 10.0, 0.0, 1.0)))
-		now = maxf(now, 0.55 * s.mud(sim.ground.wet) * clampf(slip / 8.0 + v / 26.0, 0.0, 1.0))      # thin mud
+		now = maxf(now, 0.80 * s.sticky(sim.ground.wet) * clampf(slip / 8.0 + v / 26.0, 0.0, 1.0))      # thin mud
 	splash[i] = maxf(now, splash[i] - get_process_delta_time() / 0.22)
 	var e := _water[i]
 	e.emitting = splash[i] > 0.04
@@ -281,7 +281,7 @@ func _splash(i: int, on: bool, slip: float, from: Transform3D) -> void:
 	var tint := Color(0.90, 0.91, 0.90).lerp(s.color.linear_to_srgb(), brown)
 	pm.color = Color(tint, 0.45 + 0.55 * splash[i])
 	# wet earth sticks to the tread and flies off it, the more the wheel spins
-	var mud := s.mud(sim.ground.wet) * clampf(slip / 7.0 + v / 20.0, 0.0, 1.0) if on else 0.0
+	var mud := s.sticky(sim.ground.wet) * clampf(slip / 7.0 + v / 20.0, 0.0, 1.0) if on else 0.0
 	e = _mud[i]
 	e.emitting = mud > 0.03
 	e.amount_ratio = sqrt(clampf(mud, 0.0, 1.0))
@@ -289,7 +289,7 @@ func _splash(i: int, on: bool, slip: float, from: Transform3D) -> void:
 	pm = e.process_material as ParticleProcessMaterial
 	pm.initial_velocity_min = 1.5 + v * 0.05
 	pm.initial_velocity_max = 3.5 + v * 0.26 + minf(slip, 14.0) * 0.55
-	pm.color = s.color.lerp(Color(1, 1, 1) * s.color.get_luminance(), 0.35) * 0.62
+	pm.color = s.color.lerp(Color(1, 1, 1) * s.color.get_luminance(), 0.25) * (0.80 if s.snow < 0.5 else 1.0)
 	pm.color.a = 1.0
 
 

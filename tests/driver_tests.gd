@@ -71,6 +71,7 @@ func _go() -> void:
 	_lumps(sim, view)
 	_wet_wipe(man)
 	_rain(man, view, sim)
+	_caked(man)
 	_scales()
 	_winding(man, sim, view)
 	_pace()
@@ -101,6 +102,28 @@ func _wet_wipe(man: Driver) -> void:
 		left.append(man.clods)
 	man.water = 0.0
 	check(left[1] > left[0] * 1.15 and left[1] < 0.7, "a wet lens smears more (%.2f of 0.8 left, dry %.2f)" % [left[1], left[0]])
+
+
+## Driving on through mud or snow the visor closes; the glove opens it again, not at once.
+func _caked(man: Driver) -> void:
+	var rain := Look.rain
+	Look.rain = 1.0
+	man.caked = 0.0
+	man.water = 0.0
+	for i in 25 * 60:
+		man.live(1.0 / 60.0, 0.1, 0.7, 0.0)
+	var shut := man.caked
+	Look.rain = 0.0
+	var wipes := 0
+	while man.caked > 0.1 and wipes < 20:
+		man.wipe()
+		for i in 90:
+			man.live(1.0 / 60.0, 0.0)
+		wipes += 1
+	Look.rain = rain
+	check(shut > 0.95 and wipes >= 2 and wipes <= 5, "mud shuts the visor in 25 s (%.2f), %d wipes open it" % [shut, wipes])
+	check(WorldField.SNOW.sticky(0.0) > 0.7 and WorldField.CLAY.sticky(0.0) == 0.0 and WorldField.CLAY.sticky(1.0) > 0.7, "snow packs on in any weather, clay only when wet")
+	man.caked = 0.0
 
 
 ## Mud and water from the wheels: how much of both reaches the visor.

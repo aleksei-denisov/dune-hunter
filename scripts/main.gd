@@ -54,7 +54,7 @@ var _seen_from := Vector3.ZERO      # the camera one frame ago
 var _shot := OS.get_environment("DH_SHOT")
 # DH_REGION=0..5 starts in that country, DH_ROAD=kind,region on the nearest road there (1 dirt, 2 asphalt; region -1 = any; a third
 # number starts that many metres before the end of the road), DH_MAP=1 unfolds the paper map, DH_GOAL=x,z sets a goal (m from the start)
-# DH_LOOK=right,up (rad) turns the head in the cabin, DH_DUST=0..1 starts dirty
+# DH_LOOK=right,up (rad) turns the head in the cabin, DH_DUST=0..1 starts dirty, DH_MUD=0..1 muddy
 # DH_HOUR=0..24, DH_WEATHER=0..4 (see Look.WEATHER)
 # DH_GARAGE=tab,test opens the setup screen, DH_SET=key:value,... changes something there
 var _auto := OS.get_environment("DH_SHOT") != "" or OS.get_environment("DH_AUTO") != ""
@@ -474,7 +474,7 @@ func _from_inside(dt: float) -> void:
 	lens.set_shader_parameter("light", Vector3(Look.day.r, Look.day.g, Look.day.b))
 	var c := view.dust_color()
 	lens.set_shader_parameter("dust_color", Vector3(c.r, c.g, c.b))
-	glass.update(dt, d.goggles, d.clods, front, d.quick, c, Look.rain, d.water)
+	glass.update(dt, d.goggles, d.clods, front, d.quick, c, Look.rain, d.water, d.caked, view.crust_color)
 	lens.set_shader_parameter("dirt", glass.picture())
 	var to_sun := Look.to_sun
 	var facing := -camera.basis.z.dot(to_sun)

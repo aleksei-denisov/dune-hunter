@@ -47,5 +47,10 @@ void fragment() {
 		left = mix(left, slurry, wet);
 		own = mix(own, left, reached);
 	}
-	COLOR = own * keep;
+	// the picture has only 256 steps: without a little noise the washing would round red down
+	// and leave green, and brown mud would turn into moss
+	if (keep < 1.0 && own.a > 0.01) {
+		own += (fract(sin(dot(at, vec2(127.1, 311.7)) + fract(TIME) * 61.0) * 43758.5453) - 0.5) / 255.0;
+	}
+	COLOR = own * mix(keep, 1.0, 0.95 * smoothstep(0.45, 0.85, own.a));     // caked mud stays, only the thin dirt runs off
 }

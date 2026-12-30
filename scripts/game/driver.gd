@@ -39,6 +39,7 @@ const LOW := -0.10                                 # rad below the middle of the
 var sim: BuggySim
 var look := Vector2.ZERO          # rad, where the player turns the head: right, up
 var goggles := 0.0                # 0 clean .. 1 blind, dust on the lens
+var caked := float(OS.get_environment("DH_MUD"))        # 0 .. 1, share of it that is mud or snow: at 1 nothing is seen any more
 var clods := 0.0                  # 0 .. 1, dirt that hit the lens in lumps
 var water := 0.0                  # 0 .. 1, a gush of water running down the lens
 var quick := 0.0                  # 0 digging slowly: lumps fly .. 1 at speed: fine dust
@@ -532,12 +533,14 @@ func live(dt: float, raised: float, mud := 0.0, splash := 0.0) -> void:
 	goggles = minf(goggles + raised * dt * lerpf(0.022, 0.034, quick) * (1.0 - 0.6 * goggles), 1.0)
 	clods = minf(clods + maxf(raised - 0.35 - 0.9 * Look.storm, 0.0) * dt * lerpf(0.060, 0.014, quick) * (1.0 - 0.5 * clods), 1.0)
 	clods = minf(clods + mud * dt * 0.055 * (1.0 - 0.6 * clods), 1.0)
+	caked = minf(caked + mud * dt * 0.075, 1.0)
 	if sim.landing > 2.0:
 		clods = minf(clods + sim.landing * 0.010, 1.0)
 	# water comes in a gush, runs down within a second or two and takes some of the dirt along
 	water = clampf(water + splash * dt * 5.0 - dt * (0.35 + 0.5 * water), 0.0, 1.0)
 	goggles = maxf(goggles - (Look.rain * 0.010 + water * 0.045) * dt, 0.0)
 	clods = maxf(clods - (Look.rain * 0.004 + water * 0.030) * dt, 0.0)
+	caked = maxf(caked - (Look.rain * 0.002 + water * 0.020) * dt, 0.0)
 	if wiping >= 0.0:
 		var before := wiping
 		wiping += dt / WIPE
@@ -548,6 +551,7 @@ func live(dt: float, raised: float, mud := 0.0, splash := 0.0) -> void:
 			var wet := clampf(maxf(Look.rain * 0.75, water * 1.5), 0.0, 1.0)
 			goggles *= lerpf(0.62, 0.80, wet)
 			clods *= lerpf(0.55, 0.74, wet)
+			caked *= lerpf(0.45, 0.60, wet)
 	_wipe = smoothstep(0.0, 0.25, wiping) * (1.0 - smoothstep(0.73, 1.0, wiping)) if wiping >= 0.0 else 0.0
 	_wind(dt)
 

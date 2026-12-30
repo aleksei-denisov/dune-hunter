@@ -34,6 +34,12 @@ void fragment() {
 		shade = 0.72 + 0.35 * smoothstep(0.0, 0.4, r) + 0.6 * n1;
 	} else if (cell.y < 3.5) {
 		a = smoothstep(1.0, 0.1, abs(p.y) + n1 * 0.8) * smoothstep(1.0, 0.5, abs(p.x));
+	} else if (cell.y > 4.5) {             // a slap of mud: thick, ragged, with a relief
+		float d = r + n0 * 1.1 + n1 * 0.45;
+		a = smoothstep(0.80, 0.62, d) * smoothstep(1.0, 0.88, r);
+		float n2 = texture(grain, at * 0.95 + own.yx + vec2(0.0, 0.035)).r - 0.5;
+		shade = 1.45 + 0.7 * n1 + 2.2 * (n2 - n1) + 0.25 * smoothstep(0.75, 0.35, d);
+		shade = mix(shade, 1.45, 0.62 * smoothstep(0.35, 0.55, COLOR.g));      // snow is soft
 	} else {                               // a cloud of fine grains
 		vec2 g = p * 6.5;
 		vec2 gc = floor(g);

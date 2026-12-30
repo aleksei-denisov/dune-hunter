@@ -11,6 +11,10 @@ uniform vec3 dust_color = vec3(0.5, 0.35, 0.2);
 uniform vec3 to_sun = vec3(0.0, 1.0, 0.0);
 uniform vec3 lit = vec3(0.0);        // light of the lamps of this part
 
+uniform float crust = 0.0;           // 0 .. 1, mud or snow packed on, centimetres thick
+uniform vec3 crust_color = vec3(0.2, 0.12, 0.07);
+uniform float crust_wet = 1.0;       // fresh mud shines a little, snow and dry mud do not
+
 varying vec3 own;
 varying vec3 car;
 varying vec3 own_n;
@@ -20,12 +24,30 @@ varying vec3 ex;
 varying vec3 ey;
 varying vec3 ez;
 
+// where the driver sits it stays thinner
+float cabin(vec3 at) {
+	return (1.0 - smoothstep(0.30, 0.40, abs(at.x))) * smoothstep(-1.05, -0.85, at.z) * (1.0 - smoothstep(0.65, 0.85, at.z)) * smoothstep(0.10, 0.20, at.y);
+}
+
+float packs(vec3 at, float up) {
+	return 0.95 + 0.45 * (1.0 - smoothstep(0.0, 1.1, at.y)) + 0.15 * smoothstep(-1.6, 1.7, at.z) + 0.22 * max(up, 0.0) - 0.42 * cabin(at);
+}
+
 void vertex() {
 	own = VERTEX;
 	own_n = NORMAL;
 	straight = CUSTOM0;
 	car = (to_car * MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	up_n = normalize(MODEL_NORMAL_MATRIX * NORMAL);
+	if (crust > 0.01) {
+		// lumpy, and the same on both sides of an edge
+		vec3 p = VERTEX;
+		float lump = 0.5 + 0.5 * sin(p.x * 31.0 + 1.7 * sin(p.z * 19.0)) * sin(p.y * 37.0 + 1.3 * sin(p.x * 23.0)) * sin(p.z * 28.0 + 1.9 * sin(p.y * 17.0));
+		float thick = smoothstep(0.25, 1.0, crust * packs(car, up_n.y)) * (0.004 + 0.021 * lump);
+		thick *= (1.0 - smoothstep(1.45, 1.6, car.y));       // the whip stays thin
+		thick *= COLOR.a < 0.95 ? 0.12 : 1.0 - 0.75 * cabin(car);
+		VERTEX += NORMAL * thick;
+	}
 	ex = MODELVIEW_NORMAL_MATRIX[0];
 	ey = MODELVIEW_NORMAL_MATRIX[1];
 	ez = MODELVIEW_NORMAL_MATRIX[2];
@@ -118,4 +140,36 @@ void fragment() {
 	METALLIC = metal * (1.0 - cover);
 	SPECULAR = mix(0.5, 0.2, cover);
 	EMISSION = lit * UV2.y * (1.0 - 0.6 * cover);
+
+	if (crust > 0.01) {
+		float close = 1.0 - smoothstep(7.0, 16.0, away);
+		vec2 b0 = q * 1.7 + 0.13;
+		vec2 b1 = q * 5.5 + 0.41;
+		float n0 = texture(grain, b0).r;
+		float n1 = texture(grain, b1).r;
+		float n2 = texture(grain, q * 15.0).r;
+		float h = 0.45 * n0 + 0.35 * n1 + 0.20 * n2;
+		// it begins in patches low down and grows together
+		float m = crust * packs(car, up) * 1.45 + (h - 0.5) * 2.0 * (1.0 - 0.55 * crust) - 0.62;
+		float on = smoothstep(0.0, 0.09, m);
+		if (on > 0.0) {
+			float e0 = 0.020;
+			float e1 = 0.022;
+			vec2 g = vec2(texture(grain, b0 + vec2(e0, 0.0)).r - n0, texture(grain, b0 + vec2(0.0, e0)).r - n0) * 1.7
+					+ vec2(texture(grain, b1 + vec2(e1, 0.0)).r - n1, texture(grain, b1 + vec2(0.0, e1)).r - n1) * 2.6 * close;
+			// smooth where it was thrown on wet and thick, crumbly elsewhere
+			g *= (1.0 - 0.55 * smoothstep(0.45, 0.70, crust_color.g)) * mix(0.7, 2.1, smoothstep(0.38, 0.62, texture(grain, q * 0.7 + 0.77).r));
+			vec3 push = a.x > a.y && a.x > a.z ? ez * g.x + ey * g.y : (a.y > a.z ? ex * g.x + ez * g.y : ex * g.x + ey * g.y);
+			NORMAL = normalize(NORMAL - push * on);
+			float deep = smoothstep(0.30, 0.68, h);          // hollows are darker
+			float snowy = smoothstep(0.45, 0.70, crust_color.g);         // soft, and light even in its hollows
+			vec3 mud = crust_color * mix(mix(0.55, 0.86, snowy), mix(1.15, 1.04, snowy), deep) * (0.85 + 0.25 * n2 + 0.30 * smoothstep(0.35, 0.65, texture(grain, q * 0.55 + 0.31).r)) * (1.0 + 0.22 * max(up, 0.0));
+			ALBEDO = mix(ALBEDO, mud, on);
+			ROUGHNESS = mix(ROUGHNESS, mix(0.93, 0.52 + 0.35 * n1, crust_wet), on);
+			METALLIC *= 1.0 - on;
+			SPECULAR = mix(SPECULAR, mix(0.15, 0.40, crust_wet), on);
+			AO = mix(1.0, mix(0.62, 0.88, snowy) + mix(0.38, 0.12, snowy) * deep, on);
+			EMISSION *= 1.0 - 0.8 * on;
+		}
+	}
 }

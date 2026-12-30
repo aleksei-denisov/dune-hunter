@@ -10,7 +10,7 @@ extends Node
 const SIZE := Vector2i(1280, 720)
 const SPLATS := 260           # most at a time
 
-enum {GRAIN, LUMP, SPLASH, SCRATCH, SPRAY}
+enum {GRAIN, LUMP, SPLASH, SCRATCH, SPRAY, SLAP}
 
 var _views: Array[SubViewport] = []
 var _wipers: Array[ColorRect] = []
@@ -19,6 +19,8 @@ var _now := 0                 # the picture that is seen
 var _new := []                # [kind, middle in px, half size in px, angle, colour]
 var _film := 0.0              # what is on the picture already
 var _lumps := 0.0
+var _cake := 0.0
+var _rest_cake := 0.0
 var _rest := 0.0              # of a grain, for the next time
 var _rest_lumps := 0.0
 var _front := 2.0             # 0 .. 1, the glove has come from the right edge to here
@@ -66,13 +68,19 @@ func picture() -> Texture2D:
 
 ## Every frame. front = how far the glove has cleaned (2 = it is not there), quick = 0 crawling
 ## and digging .. 1 at speed, rain and water = 0 .. 1.
-func update(dt: float, film: float, lumps: float, front: float, quick: float, color: Color, rain: float, water := 0.0) -> void:
+func update(dt: float, film: float, lumps: float, front: float, quick: float, color: Color, rain: float, water := 0.0, cake := 0.0, mud := Color.BLACK) -> void:
 	var more := clampf(film - _film, 0.0, 1.0)
 	var more_lumps := clampf(lumps - _lumps, 0.0, 1.0)
 	_film = film
 	_lumps = lumps
 	_rest += more * lerpf(900.0, 2600.0, quick)
 	_rest_lumps += more_lumps * lerpf(120.0, 220.0, quick)
+	_rest_cake += clampf(cake - _cake, 0.0, 1.0) * 430.0
+	_cake = cake
+	while _rest_cake >= 1.0 and _new.size() < SPLATS:
+		_rest_cake -= 1.0
+		var big := _dice.randf()
+		_add(SLAP if big > 0.35 else SPLASH, lerpf(28.0, 150.0, big * big), _mud(mud))
 	while _rest >= 1.0 and _new.size() < SPLATS:
 		_rest -= 1.0
 		_fine(quick, color)
@@ -93,7 +101,7 @@ func update(dt: float, film: float, lumps: float, front: float, quick: float, co
 		_wash += dt * (rain * 0.5 + water * 3.0)
 		if _wash > 0.8:               # water takes some of it down
 			_wash = 0.0
-			_turn_over(-1.0, -1.0, 0.965)
+			_turn_over(-1.0, -1.0, 0.985)
 			return
 	if not _new.is_empty():
 		_wipers[_now].hide()
@@ -131,6 +139,13 @@ func _shade(color: Color, thick: float) -> Color:
 	var c := color.lightened(_dice.randf() * 0.12) if _dice.randf() < 0.5 else color.darkened(_dice.randf() * 0.35)
 	c.a = thick
 	return c
+
+
+## Mud keeps its colour, only lighter and darker: white in it would make it grey.
+func _mud(color: Color) -> Color:
+	var c := color * (_dice.randf_range(1.15, 1.65) if color.g < 0.45 else _dice.randf_range(0.62, 0.72))       # snow is bright already
+	c.a = _dice.randf_range(0.92, 1.0)
+	return c.clamp()
 
 
 ## Dust and grit: at speed as fine as powder, slowly thrown sand comes in grains.

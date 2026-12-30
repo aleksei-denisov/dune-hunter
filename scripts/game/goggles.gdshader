@@ -49,7 +49,7 @@ void fragment() {
 	float veil = film * (0.05 + 0.16 * smoothstep(0.35, 1.0, d));
 	// dust between the eye and the sun lights up
 	float near_sun = glare * exp(-3.0 * length((UV - sun) * vec2(aspect, 1.0)));
-	float cover = clamp(veil * (1.0 + 2.0 * near_sun) + thick * (0.78 + 0.25 * near_sun), 0.0, 0.93);
+	float cover = clamp(veil * (1.0 + 2.0 * near_sun) + thick * (mix(0.78, 1.0, smoothstep(0.55, 0.95, thick)) + 0.25 * near_sun), 0.0, 0.99);
 	vec3 lit = mix(dust_color, earth, clamp(thick / max(veil + thick, 0.001), 0.0, 1.0)) * (0.82 + 0.9 * near_sun * (1.0 - 0.6 * thick)) * light;
 	vec3 rim = (vec3(0.010, 0.010, 0.012) + vec3(0.05, 0.03, 0.012) * sheen) * min(light + 0.1, vec3(1.0));
 	float a = max(cover, sheen * 0.16);

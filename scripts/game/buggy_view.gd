@@ -20,6 +20,9 @@ var sim: BuggySim
 var dust := float(OS.get_environment("DH_DUST"))      # 0 .. 1 on the paintwork
 var to_car := Transform3D.IDENTITY     # world to the buggy, y = 0 at its belly
 var _dust_color := Color(0.5, 0.35, 0.2)
+var crust := float(OS.get_environment("DH_MUD"))     # 0 .. 1, mud or snow packed on everything
+var crust_color := Color(0.16, 0.085, 0.045)
+var _crust_wet := 1.0
 var _hubs: Array[Node3D] = []
 var _spinners: Array[Node3D] = []
 var _links: Array = []        # per wheel, see _wheel
@@ -841,7 +844,7 @@ func draw(f: float) -> void:
 
 
 func dust_color() -> Color:
-	return _dust_color
+	return _dust_color.lerp(crust_color, clampf(driver.caked * 1.5, 0.0, 1.0))
 
 
 ## Every frame: engine at work, dust settling. dt in s.
@@ -862,6 +865,8 @@ func live(dt: float) -> void:
 	var thrown := 0.0
 	var mud := 0.0               # wet earth off all wheels, and off the front ones towards the driver
 	var at_face := 0.0
+	var packed := Color(0, 0, 0)
+	var snow := 0.0
 	var splash := 0.0
 	var seen := Color(0, 0, 0)
 	var touching := 0
@@ -872,9 +877,11 @@ func live(dt: float) -> void:
 		touching += 1
 		seen += s.color
 		thrown += s.dust * clampf(absf(sim.slip_speed[i]) / 7.0 + sim.speed() / 40.0, 0.0, 1.2) * 0.25
-		if sim.ground.wet > 0.0:
-			var m := s.mud(sim.ground.wet) * clampf(absf(sim.slip_speed[i]) / 7.0 + sim.speed() / 22.0, 0.0, 1.3)
+		if sim.ground.wet > 0.0 or s.snow > 0.1:
+			var m := s.sticky(sim.ground.wet) * clampf(absf(sim.slip_speed[i]) / 7.0 + sim.speed() / 22.0, 0.0, 1.3)
 			mud += m * 0.25
+			packed += s.color * m
+			snow += s.snow * m
 			if i < 2:
 				at_face += m * 0.5
 				splash += 0.5 * (s.pool * smoothstep(4.0, 14.0, sim.speed()) + 0.12 * s.film * smoothstep(12.0, 28.0, sim.speed()))
@@ -888,21 +895,36 @@ func live(dt: float) -> void:
 		dust += (1.0 - dust) * (up + 1.6 * mud) * dt * 0.030
 		if up < 0.05 and sim.speed() > 14.0:       # clean tarmac: the wind takes the loose part
 			dust = move_toward(dust, minf(dust, 0.30), dt * 0.012)
+	if mud > 0.01:
+		packed /= mud * 4.0
+		snow /= mud * 4.0
+		packed = packed.lerp(Color(0.30, 0.20, 0.12), 0.25) * 0.62 if snow < 0.5 else Color(0.80, 0.84, 0.90)
+		packed.a = 1.0
+		var share := 1.0 - exp(-dt * mud * 0.30 / maxf(crust, 0.15))       # the last layer is seen
+		crust_color = crust_color.lerp(packed, share)
+		_crust_wet = lerpf(_crust_wet, 1.0 - snow, share)
+	crust += (1.0 - crust) * mud * dt * 0.075
+	# wind, jolts and rain take it off again, on dry ground it crumbles
+	_crust_wet = maxf(_crust_wet - (1.0 - Look.wet) * dt * 0.02, 0.0)
+	crust = maxf(crust - dt * crust * (0.004 * Look.rain + (0.012 if mud < 0.05 else 0.002) * smoothstep(6.0, 25.0, sim.speed())) - minf(maxf(sim.landing - 3.0, 0.0) * 0.002, 0.03) * crust, 0.0)
 	if sim.landing > 2.0:
 		dust = minf(dust + sim.landing * 0.001, 1.0)
 	_paint_dust()
 	# lumps stick while the wheels dig slowly, more so when it is wet, and speed takes them off again
 	clods.sim = sim
 	var fast := smoothstep(4.0, 16.0, sim.speed())
-	clods.throw_on((thrown * (1.0 - 0.92 * fast) * 0.045 + mud * (1.0 - 0.6 * fast) * 0.20) * dt, _dust_color.darkened(0.30 + 0.30 * Look.wet))
+	clods.throw_on((thrown * (1.0 - 0.92 * fast) * 0.045 + mud * (1.0 - 0.6 * fast) * 0.20) * dt, crust_color if mud > 0.05 else _dust_color.darkened(0.15))
 	var jolt := minf(sim.landing * 0.035, 0.4) if sim.landing > 2.0 else (0.04 if sim.bottomed > 1.5 else 0.0)
 	clods.shake_off(0.11 * smoothstep(8.0, 30.0, sim.speed()) * dt + jolt, global_transform * _shell.transform)
 	clods.live(dt)
-	driver.live(dt, up + minf(sim.landing * 0.2, 2.0), minf(at_face, 1.0), minf(splash, 1.0))
+	driver.live(dt, up + minf(sim.landing * 0.2, 2.0), minf(at_face, 1.3), minf(splash, 1.0))
 	gauges.live(dt)
 
 
 func _paint_dust() -> void:
 	for m in [_mat, _brake_mat]:
 		m.set_shader_parameter("dust", dust)
+		m.set_shader_parameter("crust", crust)
+		m.set_shader_parameter("crust_color", Vector3(crust_color.r, crust_color.g, crust_color.b))
+		m.set_shader_parameter("crust_wet", _crust_wet)
 		m.set_shader_parameter("dust_color", Vector3(_dust_color.r, _dust_color.g, _dust_color.b))
