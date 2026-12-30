@@ -41,6 +41,11 @@ var _seen_from := Vector3.ZERO
 var _level := Quaternion.IDENTITY
 var _cable := MeshInstance3D.new()
 var _loop: MeshInstance3D
+var _peg: MeshInstance3D
+var _rag := MeshInstance3D.new()
+var _trunk := 0.0                      # m, radius of the tree the cable is on, 0 = the anchor
+var _aside := 0.0                      # -1 .. 1, the camera steps aside to show the cable
+var _side := 1.0                       # to which side: 1 left, -1 right
 var _step := 0
 var _time := 0.0
 var _frames := 0
@@ -264,46 +269,105 @@ func _signs() -> void:
 
 
 func _rope() -> void:
-	var steel := StandardMaterial3D.new()
-	steel.albedo_color = Color(0.16, 0.15, 0.14)
-	steel.metallic = 0.6
-	steel.roughness = 0.5
+	var steel := ShaderMaterial.new()
+	steel.shader = load("res://scripts/crawler/rope.gdshader")
 	_cable.mesh = ImmediateMesh.new()
 	_cable.material_override = steel
+	_cable.extra_cull_margin = 4.0
 	add_child(_cable)
-	var ring := Parts.new()
+	var iron := StandardMaterial3D.new()
+	iron.albedo_color = Color(0.30, 0.28, 0.25)
+	iron.metallic = 0.5
+	iron.roughness = 0.45
+	var ring := Parts.new()                          # the sling round the trunk
 	ring.use(Color.WHITE)
-	ring.ring(Transform3D.IDENTITY, 1.0, 0.09, 20, 6)
-	_loop = ring.node(self, steel)
+	ring.ring(Transform3D.IDENTITY, 1.0, 0.11, 24, 7)
+	ring.ring(Transform3D(Basis.IDENTITY, Vector3(0, 0.26, 0)), 1.0, 0.11, 24, 7)
+	_loop = ring.node(self, iron)
+	var peg := Parts.new()                           # two crowbars driven in crosswise
+	peg.use(Color.WHITE)
+	peg.rod(Vector3(-0.28, 0.55, 0.10), Vector3(0.16, -0.5, -0.05), 0.026, 8)
+	peg.rod(Vector3(0.28, 0.55, 0.10), Vector3(-0.16, -0.5, -0.05), 0.026, 8)
+	peg.rod(Vector3(-0.34, 0.06, 0.0), Vector3(0.34, 0.06, 0.0), 0.034, 8)
+	_peg = peg.node(self, iron)
+	# a rag over the middle: one sees the cable, and it does not whip when it breaks
+	var cloth := StandardMaterial3D.new()
+	cloth.albedo_color = Color(0.62, 0.13, 0.05)
+	cloth.roughness = 0.95
+	cloth.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var at := func(i: int, j: int) -> Vector3:       # i along the cable, j over it from side to side
+		var v := (j - 4) / 4.0
+		var u := (i - 4) / 4.0
+		return Vector3(signf(v) * (0.018 + 0.05 * v * v + 0.018 * sin(u * 7.0 + v * 2.0) * absf(v)), 0.018 - absf(v) * (0.36 + 0.05 * sin(u * 4.0 + signf(v))), u * 0.21 * (1.0 - 0.18 * absf(v)))
+	for i in 8:
+		for j in 8:
+			for k: Vector2i in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 0), Vector2i(1, 1), Vector2i(0, 1)]:
+				st.add_vertex(at.call(i + k.x, j + k.y))
+	st.generate_normals()
+	_rag.mesh = st.commit()
+	_rag.material_override = cloth
+	add_child(_rag)
 
 
 func _draw_rope() -> void:
-	_cable.visible = sim.tied()
-	_loop.visible = sim.tied()
-	if not sim.tied():
+	var on := sim.tied()
+	_cable.visible = on
+	_rag.visible = on
+	_loop.visible = on and _trunk > 0.0
+	_peg.visible = on and _trunk <= 0.0
+	if not on:
 		return
+	const STEPS := 40
+	const SIDES := 7
 	var a := view.transform * Vector3(0, -0.10, -2.60)
 	var b := sim.hook
 	var far := a.distance_to(b)
+	if _trunk > 0.0:                                 # it ends at the bark, not inside the tree
+		b = b.move_toward(a, minf(_trunk, far * 0.5))
 	var slack := clampf(sim.rope - far, 0.0, 3.0)
-	var sag := 0.02 * far * (1.0 - clampf(sim.pull / 4000.0, 0.0, 1.0)) + sqrt(slack * far * 0.3)
+	var sag := 0.014 * far * (1.0 - 0.85 * clampf(sim.pull / 9000.0, 0.0, 1.0)) + sqrt(slack * far * 0.3)
+	var line := PackedVector3Array()
+	for i in STEPS + 1:
+		var t := float(i) / STEPS
+		var p := a.lerp(b, t) - Vector3(0, sag * 4.0 * t * (1.0 - t), 0)
+		p.y = maxf(p.y, map.height(p.x, p.z) + 0.03)
+		line.append(p)
 	var im := _cable.mesh as ImmediateMesh
 	im.clear_surfaces()
-	im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-	var last := a
-	for i in 25:
-		var t := i / 24.0
-		var p := a.lerp(b, t) - Vector3(0, sag * 4.0 * t * (1.0 - t), 0)
-		p.y = maxf(p.y, map.height(p.x, p.z) + 0.02)
-		var way := (p - last if i > 0 else b - a).normalized()
-		var side := way.cross(camera.global_position - p).normalized()
-		var wide := maxf(0.009, camera.global_position.distance_to(p) * 0.0008)
-		for s: float in [-1.0, 1.0]:
-			im.surface_set_normal((camera.global_position - p).normalized())
-			im.surface_add_vertex(p + side * wide * s)
-		last = p
+	im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	var eye := camera.global_position
+	var rows: Array[PackedVector3Array] = []
+	var out: Array[PackedVector3Array] = []
+	for i in STEPS + 1:
+		var way := (line[mini(i + 1, STEPS)] - line[maxi(i - 1, 0)]).normalized()
+		var x := way.cross(Vector3.UP).normalized()
+		var y := x.cross(way)
+		var thick := maxf(0.013, eye.distance_to(line[i]) * 0.0016)       # never thinner than the picture can show
+		var row := PackedVector3Array()
+		var n := PackedVector3Array()
+		for k in SIDES + 1:
+			var d := x * cos(TAU * k / SIDES) + y * sin(TAU * k / SIDES)
+			n.append(d)
+			row.append(line[i] + d * thick)
+		rows.append(row)
+		out.append(n)
+	for i in STEPS:
+		for k in SIDES:
+			for q: Vector2i in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 0), Vector2i(1, 1), Vector2i(0, 1)]:
+				im.surface_set_normal(out[i + q.x][k + q.y])
+				im.surface_set_uv(Vector2(float(k + q.y) / SIDES, far * (i + q.x) / STEPS))
+				im.surface_add_vertex(rows[i + q.x][k + q.y])
 	im.surface_end()
-	_loop.transform = Transform3D(Basis.from_scale(Vector3.ONE * 0.17), b)
+	var way := Vector3(b.x - a.x, 0, b.z - a.z).normalized()
+	_loop.transform = Transform3D(Basis.from_scale(Vector3(_trunk + 0.02, 0.17, _trunk + 0.02)), sim.hook - Vector3(0, 0.03, 0))
+	_peg.transform = Transform3D(Basis(way.cross(Vector3.UP), Vector3.UP, -way), sim.hook - Vector3(0, 0.08, 0))
+	# not in the middle of a long cable, there nobody would see it
+	var m := clampi(int(STEPS * minf(0.45, 6.0 / far)), 1, STEPS - 1)
+	var along := (line[m + 1] - line[m - 1]).normalized()
+	var right := along.cross(Vector3.UP).normalized()
+	_rag.transform = Transform3D(Basis(right, right.cross(along), -along) * Basis(Vector3.BACK, 0.10 * sin(_time * 1.7)), line[m])
 
 
 # --- physics ----------------------------------------------------------------------------------
@@ -498,8 +562,9 @@ func _camera(dt: float) -> void:
 		_mid.y = y
 	else:
 		_mid = view.position
-	var side := _orbit.x
-	var up := _orbit.y
+	_aside = lerpf(_aside, _side if sim.tied() and cam_mode == 0 else 0.0, 1.0 - exp(-dt * 1.8))
+	var side := _orbit.x + 0.50 * _aside
+	var up := _orbit.y + 0.14 * absf(_aside)
 	var far := _far
 	var aim := _mid + Vector3(0, 0.35, 0)
 	if cam_mode == 1:                       # low beside the right track, where the mud is kneaded
@@ -586,17 +651,34 @@ func _winch() -> void:
 		for far: float in [30.0, 24.0, 18.0, 36.0]:
 			var q := sim.bow() + way * far
 			if q.x > 4.0 and q.z > 4.0 and q.x < BogMap.SIZE - 4.0 and q.z < BogMap.SIZE - 4.0 and map.height(q.x, q.z) > 0.2:
+				_trunk = 0.0
 				sim.tie(Vector3(q.x, map.height(q.x, q.z) + 0.15, q.z))
+				_step_aside()
 				sim.reeling = true
 				sound.shot("shift", 0.4, 0.5)
 				hud.say("Деревьев нет, трос на якоре, %d м" % roundi(sim.rope))
 				return
 		hud.say("Впереди не за что зацепиться")
 		return
+	_trunk = tree.r
 	sim.tie(Vector3(tree.x, tree.y + 0.7, tree.z))
+	_step_aside()
 	sim.reeling = true
 	sound.shot("shift", 0.4, 0.5)
 	hud.say("Трос на дереве, %d м" % roundi(sim.rope))
+
+
+## Which side to look from: where the cable leaves the hull, and with no branches before the eye.
+func _step_aside() -> void:
+	var off := (sim.hook - sim.pos).normalized().dot(sim.basis.x)
+	var best := INF
+	for one: float in [1.0, -1.0]:
+		var way := _yaw + _orbit.x + 0.50 * one
+		var eye := sim.pos + Vector3(-sin(way), 0, cos(way)) * _far
+		var cost := trees.near(eye, 3.2).size() + 2.5 * clampf(off * one / 0.2, 0.0, 1.0)
+		if cost < best:
+			best = cost
+			_side = one
 
 
 func _mouse() -> void:
