@@ -11,9 +11,10 @@ var sim: BuggySim
 var trip: MapView.Trip
 var _view := SubViewport.new()
 var _face: Face
-var _quad := MeshInstance3D.new()
+var flat := Control.new()     # over the 3D picture: figures must not smear, nor change with the light
+var _quad := Polygon2D.new()
 var _beam := MeshInstance3D.new()
-var _far := Label3D.new()
+var _far := Label.new()
 var _yaw := 0.0
 var _at := Vector3.ZERO
 var _fresh := true
@@ -93,16 +94,15 @@ func _init(car: BuggySim, track: MapView.Trip) -> void:
 	_face.size = Vector2(PIX)
 	_view.add_child(_face)
 	add_child(_view)
-	var q := QuadMesh.new()
-	q.size = Vector2(WIDE, WIDE * PIX.y / PIX.x)
-	_quad.mesh = q
-	_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	flat.set_anchors_preset(Control.PRESET_FULL_RECT)
+	flat.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# a flat sheet seen at an angle: `to_sheet` finds the place on it behind each point of the screen
 	var m := ShaderMaterial.new()
 	m.shader = Shader.new()
-	m.shader.code = "shader_type spatial;\nrender_mode unshaded, cull_disabled, depth_test_disabled, fog_disabled, shadows_disabled;\nuniform sampler2D face : source_color, filter_linear_mipmap;\nvoid fragment() { vec4 c = texture(face, UV); ALBEDO = c.rgb / max(c.a, 0.02) * 2.4; ALPHA = c.a; }"
+	m.shader.code = "shader_type canvas_item;\nuniform sampler2D face : filter_linear_mipmap;\nuniform mat3 to_sheet;\nvarying vec2 at;\nvoid vertex() { at = VERTEX; }\nvoid fragment() { vec3 q = to_sheet * vec3(at, 1.0); vec2 uv = q.xy / q.z; if (q.z <= 0.0 || uv != clamp(uv, 0.0, 1.0)) { discard; } vec4 c = texture(face, uv); COLOR = vec4(c.rgb / max(c.a, 0.02), c.a); }"
 	m.set_shader_parameter("face", _view.get_texture())
-	_quad.material_override = m
-	add_child(_quad)
+	_quad.material = m
+	flat.add_child(_quad)
 	var tube := CylinderMesh.new()
 	tube.top_radius = 1.0
 	tube.bottom_radius = 1.0
@@ -118,14 +118,11 @@ func _init(car: BuggySim, track: MapView.Trip) -> void:
 	g.shader.code = "shader_type spatial;\nrender_mode unshaded, blend_add, cull_back, fog_disabled, shadows_disabled;\nvoid fragment() { float up = pow(clamp(UV.y * 2.0, 0.0, 1.0), 1.4); float core = pow(abs(dot(normalize(NORMAL), normalize(VIEW))), 2.0); ALBEDO = vec3(0.35, 0.75, 1.0) * core * up * 0.9; }"
 	_beam.material_override = g
 	add_child(_beam)
-	_far.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_far.fixed_size = true
-	_far.no_depth_test = true
-	_far.pixel_size = 0.0011
-	_far.font_size = 34
-	_far.outline_size = 9
-	_far.modulate = Color(0.75, 0.93, 1.0)
-	add_child(_far)
+	_far.add_theme_font_size_override("font_size", 17)
+	_far.add_theme_constant_override("outline_size", 5)
+	_far.add_theme_color_override("font_color", Color(0.75, 0.93, 1.0))
+	_far.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	flat.add_child(_far)
 
 
 ## shown = the floating panel. The goal is marked in the cabin as well.
@@ -153,7 +150,32 @@ func live(dt: float, camera: Camera3D, buggy: Vector3, shown: bool, scale_: floa
 	var want := side * Vector3(2.45, 0.25, 0.2) * scale_
 	_at = want if _fresh else _at.lerp(want, 1.0 - exp(-dt * 8.0))
 	_fresh = false
-	_quad.global_transform = Transform3D((side * Basis(Vector3.UP, -0.42) * Basis(Vector3.RIGHT, -0.10)).scaled(Vector3.ONE * scale_), buggy + _at)
+	_lay(camera, Transform3D((side * Basis(Vector3.UP, -0.42) * Basis(Vector3.RIGHT, -0.10)).scaled(Vector3.ONE * scale_), buggy + _at))
+
+
+## Draw the sheet where it would stand in the world.
+func _lay(camera: Camera3D, to: Transform3D) -> void:
+	var size := flat.size
+	var own := camera.global_transform.affine_inverse() * to
+	var half := Vector2(WIDE, WIDE * PIX.y / PIX.x) * 0.5
+	var corners := PackedVector2Array()
+	for c in [Vector2(-1, 1), Vector2(1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+		var p: Vector3 = own * Vector3(c.x * half.x, c.y * half.y, 0)
+		if p.z > -0.1:
+			_quad.visible = false
+			return
+		corners.append(_on_screen(p, camera.fov, size))
+	_quad.polygon = corners
+	# columns: one sheet's width, one sheet's height downwards, its upper left corner
+	var sheet := Basis(own.basis.x * half.x * 2.0, -own.basis.y * half.y * 2.0, own * Vector3(-half.x, half.y, 0))
+	var f := size.y * 0.5 / tan(deg_to_rad(camera.fov) * 0.5)
+	var ray := Basis(Vector3(1.0 / f, 0, 0), Vector3(0, -1.0 / f, 0), Vector3(-size.x * 0.5 / f, size.y * 0.5 / f, -1.0))
+	(_quad.material as ShaderMaterial).set_shader_parameter("to_sheet", sheet.inverse() * ray)
+
+
+static func _on_screen(p: Vector3, fov: float, size: Vector2) -> Vector2:
+	var f := size.y * 0.5 / tan(deg_to_rad(fov) * 0.5)
+	return Vector2(size.x * 0.5 - p.x / p.z * f, size.y * 0.5 + p.y / p.z * f)
 
 
 func _mark(camera: Camera3D, ground: Ground) -> void:
@@ -172,5 +194,8 @@ func _mark(camera: Camera3D, ground: Ground) -> void:
 	var high := 90.0 + d * 0.35
 	_beam.global_transform = Transform3D(Basis.from_scale(Vector3(clampf(d * 0.006, 1.2, 40.0), high, clampf(d * 0.006, 1.2, 40.0))), at + Vector3(0, high * 0.5 - 2.0, 0))
 	# the figure stands on the horizon at most, never behind a mountain out of sight
-	_far.global_position = camera.global_position + (at + Vector3(0, 4.0 + d * 0.05, 0) - camera.global_position).normalized() * minf(d, 60.0)
-	_far.text = "%.1f км" % (away / 1000.0) if away > 950.0 else "%d м" % (roundi(away / 10.0) * 10)
+	var p := camera.global_transform.affine_inverse() * (at + Vector3(0, 4.0 + d * 0.05, 0))
+	_far.visible = p.z < -0.5
+	if _far.visible:
+		_far.text = "%.1f км" % (away / 1000.0) if away > 950.0 else "%d м" % (roundi(away / 10.0) * 10)
+		_far.position = _on_screen(p, camera.fov, flat.size) - _far.get_minimum_size() * 0.5

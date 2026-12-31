@@ -14,6 +14,9 @@ uniform float soaked = 0.0;          // 1 = dripping after the wash
 uniform vec3 to_sun = vec3(0.0, 1.0, 0.0);
 uniform vec3 lit = vec3(0.0);        // light of the lamps of this part
 
+uniform vec3 ground_sun = vec3(0.0);  // light that comes back from the ground around, where the sun shines on it
+uniform vec3 ground_sky = vec3(0.0);  // and where only the sky does
+
 uniform float crust = 0.0;           // 0 .. 1, mud or snow packed on, centimetres thick
 uniform vec3 crust_color = vec3(0.2, 0.12, 0.07);
 uniform float crust_wet = 1.0;       // fresh mud shines a little, snow and dry mud do not
@@ -256,4 +259,16 @@ void fragment() {
 		ROUGHNESS = mix(ROUGHNESS, 0.38, sludge);
 		SPECULAR = mix(SPECULAR, 0.35, sludge);
 	}
+
+	// The ground lights what looks down at it, in its own colour. Below the middle of the buggy
+	// it lies in the buggy's own shade, and the higher up, the more sunlit ground is in sight.
+	vec3 n_world = (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz;
+	float inward = (1.0 - smoothstep(0.25, 0.95, abs(car.x))) * (1.0 - smoothstep(1.2, 2.1, abs(car.z)));
+	float shaded = inward * (1.0 - 0.55 * smoothstep(0.0, 1.0, car.y));
+	vec3 below = ground_sky * (1.0 - 0.45 * shaded) + ground_sun * (1.0 - 0.85 * shaded);
+	IRRADIANCE = vec4(below, 0.5 - 0.5 * n_world.y);
+	// and polished things show it instead of a sky that goes on below the horizon
+	vec3 mirrored = (INV_VIEW_MATRIX * vec4(reflect(-VIEW, NORMAL), 0.0)).xyz;
+	float soft = 0.06 + 0.8 * ROUGHNESS;
+	RADIANCE = vec4(below, 0.75 - 0.75 * smoothstep(-soft, soft, mirrored.y));
 }

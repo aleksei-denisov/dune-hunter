@@ -72,6 +72,10 @@ var _turn := 0.0
 var _prev_loose := Vector3.ZERO
 var _mat := ShaderMaterial.new()
 var _brake_mat: ShaderMaterial
+var _ground := Color(0.5, 0.38, 0.25)   # colour of the ground around, slowly
+var _sunny := 1.0                       # 0 = the buggy stands in the shade of a hill
+var _look_up := 0.0                     # s until that is checked again
+var _in_sun := true
 var _units := {}
 # previous tick, for smooth drawing between ticks
 var _prev_pos := Vector3.ZERO
@@ -351,6 +355,44 @@ func _light_up(dt: float) -> void:
 	_mat.set_shader_parameter("lit", Vector3(7.0, 6.5, 5.6) * _burn)
 	_mat.set_shader_parameter("to_sun", Look.to_sun)
 	_brake_mat.set_shader_parameter("lit", Vector3(6.0, 0.5, 0.25) if stop else Vector3(0.25, 0.01, 0.005).lerp(Vector3(1.8, 0.08, 0.03), _burn))
+
+
+## The ground throws light back in its own colour: on sand warm, on snow bright, in the shade of
+## a hill hardly any.
+func _bounce(dt: float) -> void:
+	var seen := Color(0, 0, 0)
+	var touching := 0
+	for i in 4:
+		if sim.grounded(i):
+			seen += sim.surfaces[i].color
+			touching += 1
+	if touching > 0:
+		seen = (seen / touching) * (1.0 - 0.35 * Look.wet)
+		_ground = _ground.lerp(seen, 1.0 - exp(-dt * 3.0))
+	_look_up -= dt
+	if _look_up <= 0.0:
+		_look_up = 0.15
+		_in_sun = _sees_sun()
+	_sunny = move_toward(_sunny, float(_in_sun), dt * 3.0)
+	var g := Vector3(_ground.r, _ground.g, _ground.b)
+	var sun := Look.beam * maxf(Look.to_sun.y, 0.0) * _sunny
+	var sky := Look.dome
+	for m in [_mat, _brake_mat]:
+		m.set_shader_parameter("ground_sun", g * Vector3(sun.r, sun.g, sun.b))
+		m.set_shader_parameter("ground_sky", g * Vector3(sky.r, sky.g, sky.b))
+
+
+func _sees_sun() -> bool:
+	var to := Look.to_sun
+	if to.y < 0.01:
+		return false
+	var d := 6.0
+	while d < 400.0:
+		var h := sim.pos.y + 1.0 + to.y * d
+		if sim.ground.height(sim.world_x() + to.x * d, sim.world_z() + to.z * d) > h:
+			return false
+		d *= 1.45
+	return true
 
 
 ## [where the headlights are, which way they shine, how bright 0 .. 1], for rain and dust.
@@ -934,6 +976,7 @@ func live(dt: float) -> void:
 	_engine.position = Vector3(sin(_turn * 7.1), cos(_turn * 9.3), 0) * shake
 	_engine.rotation.z = -sim.throttle * 0.012
 	_light_up(dt)
+	_bounce(dt)
 	_wash(dt)
 	_mend(dt)
 	_break(dt)

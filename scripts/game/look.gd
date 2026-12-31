@@ -7,7 +7,7 @@ extends Node3D
 
 const NAMES := ["Качество", "Скорость"]
 const PIXELS := [1.25e6, 0.80e6]                   # the 3D picture is drawn with about this many and scaled up to the window
-const STEPS := [1.0, 0.82, 0.67, 0.55, 0.45]       # share of them, best first
+const STEPS := [1.0, 0.82, 0.67, 0.55, 0.45, 0.37] # share of them, best first
 const BUDGET := 0.0158                             # s, all that a frame may take at 60 a second
 
 var mode := 0
@@ -19,6 +19,7 @@ var _sun: DirectionalLight3D
 var _calm := 0.0              # s that a finer picture would have fitted
 var _late := 0.0              # s that this one has been too much
 var _wait := 0.0              # s until the new resolution has settled
+var film: Film                # what the camera does to the picture, only while driving
 var _patience := 3.0          # s before a finer picture is tried
 var _tried := false           # this one is a try
 
@@ -58,6 +59,8 @@ static var lamps := 0              # 0 they light up by themselves, 1 on, 2 off
 # for everything that works out its own light
 static var to_sun := TO_SUN        # towards the sun, at night towards the moon
 static var day := Color.WHITE      # light on a thing outside, white on a clear afternoon
+static var beam := Color.WHITE     # colour and strength of the sun or the moon
+static var dome := Color.WHITE     # the same of the whole sky
 static var level := 1.0            # 0 night .. 1 day
 static var glare := 1.0            # how much the sun blinds
 static var rain := 0.0
@@ -125,7 +128,13 @@ func _ready() -> void:
 	RenderingServer.environment_set_volumetric_fog_volume_size(64, 48)
 	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 	var view := get_viewport()
-	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_METALFX_SPATIAL if OS.get_name() == "macOS" else Viewport.SCALING_3D_MODE_FSR
+	# details are gathered over several frames, that smooths the edges as well
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_METALFX_TEMPORAL if OS.get_name() == "macOS" else Viewport.SCALING_3D_MODE_FSR2
+	view.msaa_3d = Viewport.MSAA_DISABLED
+	film = Film.new()
+	var all := Compositor.new()
+	all.compositor_effects = [film]
+	we.compositor = all
 	view.size_changed.connect(_fit)
 	RenderingServer.viewport_set_measure_render_time(view.get_viewport_rid(), true)
 	use(mode)
@@ -153,6 +162,17 @@ func use(kind: int) -> void:
 
 
 
+## Every frame. shot = 1 from outside, 0 through the driver's eyes, -1 not driving.
+func develop(shot: int) -> void:
+	if film == null:
+		return
+	film.enabled = shot >= 0
+	film.smear = (1.0 if shot > 0 else 0.6) if mode == 0 else 0.0
+	film.flare = float(shot > 0) * minf(_sun.light_energy / 4.2, 1.0) * (1.0 - _mood.veil) * float(to_sun.y > -0.03 and level > 0.05)
+	film.to_sun = to_sun
+	film.tint = _sun.light_color
+
+
 ## The hour of the day (0 .. 24) and one of WEATHER.
 func set_sky(at: float, kind: int) -> void:
 	hour = fposmod(at, 24.0)
@@ -160,6 +180,8 @@ func set_sky(at: float, kind: int) -> void:
 	_mood = SKIES[weather]
 	_turned = 1.0
 	_damp = _mood.wet
+	if film:
+		film.forget = true
 	_stays = _dice.randf_range(90.0, 260.0)
 	_show_sky()
 
@@ -221,8 +243,8 @@ func _show_sky() -> void:
 	var sun := (NOON * cos(turn) + WEST * sin(turn)).normalized()
 	var moon := (NOON * cos(turn + PI + 0.45) + WEST * sin(turn + PI + 0.45)).normalized()
 	var high := rad_to_deg(asin(sun.y))
-	var beam := _sunlight(high)
-	var strength: float = beam[1] * _mood.sun
+	var ray := _sunlight(high)
+	var strength: float = ray[1] * _mood.sun
 	level = smoothstep(-9.0, 16.0, high)
 	var moonlight: float = 0.24 * smoothstep(-0.02, 0.30, moon.y) * (1.0 - smoothstep(-6.0, -3.0, high))
 	var by_moon := high < -3.0
@@ -234,11 +256,13 @@ func _show_sky() -> void:
 	glare = clampf(strength / 4.2, 0.0, 1.0)
 	# what is lit by hand: the share of the sky and the share of the sun
 	var open := Color(1, 1, 1).lerp(_mood.tone, _mood.veil) * level * 0.42
-	var direct: Color = beam[0] / Color(1.0, 0.84, 0.66) * strength / 4.2 * 0.58
+	var direct: Color = ray[0] / Color(1.0, 0.84, 0.66) * strength / 4.2 * 0.58
 	day = open + direct + Color(0.55, 0.70, 1.0) * (0.045 + moonlight * sqrt(_mood.sun) * 0.55)
 	var dusk := exp(-pow((high + 1.0) / 7.0, 2.0))          # the sky glows while the sun sets
 	day += Color(0.30, 0.23, 0.24) * dusk * (1.0 - 0.5 * _mood.veil)
 	day.a = 1.0
+	beam = Color(0.66, 0.79, 1.0) * moonlight * sqrt(_mood.sun) if by_moon else ray[0] * strength
+	dome = Color(0.42, 0.52, 0.68).lerp(_mood.tone, _mood.veil) * level * 0.9 + Color(0.012, 0.016, 0.026) + Color(0.25, 0.17, 0.17) * dusk * (1.0 - 0.5 * _mood.veil)
 	RenderingServer.global_shader_parameter_set("wetness", wet)
 	if _env == null:
 		return
@@ -247,12 +271,12 @@ func _show_sky() -> void:
 	if _env.sky.process_mode != way:
 		_env.sky.process_mode = way
 	_sun.basis = Basis.looking_at(-to_sun, Vector3.UP if absf(to_sun.y) < 0.99 else Vector3.RIGHT)
-	_sun.light_color = Color(0.66, 0.79, 1.0) if by_moon else beam[0]
+	_sun.light_color = Color(0.66, 0.79, 1.0) if by_moon else ray[0]
 	_sun.light_energy = moonlight * sqrt(_mood.sun) if by_moon else strength
 	_sun.visible = _sun.light_energy > 0.002
 	_sun.light_angular_distance = 0.53
 	var warm := smoothstep(-6.0, 24.0, high)
-	var cloud: Color = beam[0].lerp(Color(1.0, 0.72, 0.46), smoothstep(4.0, 24.0, high) * (1.0 - smoothstep(24.0, 50.0, high))) * 1.15 * (0.25 + 0.75 * warm) * level
+	var cloud: Color = ray[0].lerp(Color(1.0, 0.72, 0.46), smoothstep(4.0, 24.0, high) * (1.0 - smoothstep(24.0, 50.0, high))) * 1.15 * (0.25 + 0.75 * warm) * level
 	cloud += Color(0.5, 0.65, 1.0) * 0.10 * moonlight / 0.24
 	_sky_mat.set_shader_parameter("sun", sun)
 	_sky_mat.set_shader_parameter("moon", moon)
@@ -262,7 +286,7 @@ func _show_sky() -> void:
 	_sky_mat.set_shader_parameter("dusk", dusk)
 	_sky_mat.set_shader_parameter("cover", _mood.cover)
 	_sky_mat.set_shader_parameter("veil", _mood.veil)
-	var tone: Color = _mood.tone.lerp(_mood.tone * beam[0], 0.6 * (1.0 - smoothstep(0.0, 20.0, high)) * smoothstep(-9.0, 0.0, high)) * level + Color(0.55, 0.70, 1.0) * 0.022 * _mood.tone
+	var tone: Color = _mood.tone.lerp(_mood.tone * ray[0], 0.6 * (1.0 - smoothstep(0.0, 20.0, high)) * smoothstep(-9.0, 0.0, high)) * level + Color(0.55, 0.70, 1.0) * 0.022 * _mood.tone
 	_sky_mat.set_shader_parameter("tone", Vector3(tone.r, tone.g, tone.b))
 	var far: Color = Color(0.60, 0.60, 0.64).lerp(_mood.tone, _mood.veil) * level + Color(0.55, 0.70, 1.0) * 0.020 * _mood.tone
 	far.a = 1.0

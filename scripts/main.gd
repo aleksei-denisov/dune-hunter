@@ -154,6 +154,7 @@ func _ready() -> void:
 	view.gauges.mount(navigator.get_texture())
 	signs = WorldHud.new(sim, trip)
 	add_child(signs)
+	layer.add_child(signs.flat)
 	hud = Hud.new(sim)
 	layer.add_child(hud)
 	paper = BigMap.new(relief, trip, sim)
@@ -316,6 +317,7 @@ func _rebase(dx: float, dz: float) -> void:
 	terrain.rebase(dx, dz)
 	effects.rebase(dx, dz)
 	camera.position -= Vector3(dx, 0, dz)
+	picture.film.shift += Vector3(dx, 0, dz)
 	_seen_from -= Vector3(dx, 0, dz)
 	weather.rebase(dx, dz)
 
@@ -339,6 +341,7 @@ func _process(dt: float) -> void:
 		sound.update(proving.now.sim, dt)
 		_air(dt, proving.now.sim.vel)
 		terrain.update(sim.world_x(), sim.world_z())
+		picture.develop(-1)
 		picture.pace(dt)
 		await _picture(dt)
 		return
@@ -371,6 +374,7 @@ func _process(dt: float) -> void:
 		relief.update(paper.sheet.middle, paper.sheet.size.length() * 0.5 * paper.sheet.metres, 5)
 	else:
 		relief.update(here, 4000.0, 1)
+	picture.develop(int(cam_mode != 2))
 	picture.pace(dt)
 	await _picture(dt)
 
@@ -674,7 +678,7 @@ func _toggle_garage() -> void:
 	if garage.visible:
 		view.finish()
 		garage.shut(camera)
-		for n in [terrain, effects, signs, hud]:
+		for n in [terrain, effects, signs, signs.flat, hud]:
 			n.visible = true
 		view.snap()
 		camera.set_perspective(58.0, 0.1, 7000.0)
@@ -686,7 +690,7 @@ func _toggle_garage() -> void:
 	_was_inside = false
 	goggles.hide()
 	cracks.hide()
-	for n in [terrain, effects, signs, hud]:
+	for n in [terrain, effects, signs, signs.flat, hud]:
 		n.visible = false
 	get_viewport().disable_3d = false
 	garage.open(view)
