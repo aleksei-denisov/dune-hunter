@@ -16,6 +16,12 @@ var _hint := 10.0             # s the line for beginners stays
 var _word := ""
 var _word_show := 0.0
 var _told := false
+var counting := false         # frames a second in the corner
+var _count := 0
+var _since := 0.0
+var _longest := 0.0
+var _rate := ""
+var _rough := false
 
 
 func _init(car: BuggySim) -> void:
@@ -56,6 +62,15 @@ func update(dt: float) -> void:
 	_hint = maxf(_hint - dt, 0.0)
 	_word_show = maxf(_word_show - dt, 0.0)
 	help = maxf(help - dt, 0.0)
+	_count += 1
+	_since += dt
+	_longest = maxf(_longest, dt)
+	if _since >= 0.5:
+		_rate = "%d к/с   %d мс" % [roundi(_count / _since), roundi(_longest * 1000.0)]
+		_rough = _longest > 0.030 or _count / _since < 50.0
+		_count = 0
+		_since = 0.0
+		_longest = 0.0
 	queue_redraw()
 
 
@@ -69,6 +84,8 @@ func _draw() -> void:
 		return
 	var w := size.x
 	var h := size.y
+	if counting:
+		_text(Vector2(w - 220, 26), _rate, 15, Color("ffb43c") if _rough else Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_RIGHT, 204)
 	if _region_show > 0.0:
 		var a := minf(_region_show, 1.0) * (1.0 - smoothstep(3.4, 4.0, _region_show))
 		_text(Vector2(0, 92), region.to_upper(), 26, Color(1, 0.96, 0.88, a), HORIZONTAL_ALIGNMENT_CENTER, w)
@@ -81,7 +98,7 @@ func _draw() -> void:
 	elif _hint > 0.0 and help <= 0.0:
 		_text(Vector2(0, h - 30), "F1 — все клавиши     Tab — настройка багги     L — карта     C — камера", 17, Color(1, 1, 1, 0.9 * minf(_hint, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, w)
 	if telemetry:
-		_wheels(Vector2(w - 260, 24))
+		_wheels(Vector2(w - 260, 40))
 	if help > 0.0:
 		_help(minf(help, 1.0))
 
@@ -119,7 +136,7 @@ func _wheels(at: Vector2) -> void:
 
 func _help(a: float) -> void:
 	var lines := ["W / S — газ / тормоз и задний ход", "A / D — руль", "Shift — полгаза", "Пробел — ручник", "R — поставить на колёса", "C — камера", "В кабине: зажать мышь — осмотреться,", "      F — протереть визор",
-			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, V — звук", "L — бумажная карта, щелчок ставит цель", "N — следующая местность, P — картинка: качество / скорость", "Option + Enter или F11 — на весь экран", "O — фары, погода, мойка и ремонт — в настройке (Tab)", "Геймпад: RT / LT, левый стик, A — ручник,", "      Back — настройка, крестовина вниз — карта"]
+			"M — ручная коробка, E / Q — передачи", "Tab — настройка багги", "1 / 2 / 3 — блокировки: перед, центр, зад", "4 — полный привод, G — руль: реализм / помощник", "T — антипробуксовка, B — ABS", "H — датчики колёс, J — счётчик кадров, V — звук", "L — бумажная карта, щелчок ставит цель", "N — следующая местность, P — картинка: качество / скорость", "Option + Enter или F11 — на весь экран", "O — фары, погода, мойка и ремонт — в настройке (Tab)", "Геймпад: RT / LT, левый стик, A — ручник,", "      Back — настройка, крестовина вниз — карта"]
 	draw_rect(Rect2(20, 28, 440, lines.size() * 22 + 14), Color(0, 0, 0, 0.45 * a))
 	for i in lines.size():
 		_text(Vector2(32, 50 + i * 22), lines[i], 15, Color(1, 1, 1, a))

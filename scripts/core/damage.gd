@@ -278,6 +278,8 @@ func _say(key: String, text: String) -> void:
 
 func live(car: BuggySim, dt: float) -> void:
 	scraped = 0.0
+	if level == OFF and not frozen:
+		_warm(car, dt)
 	if level == OFF or frozen:
 		return
 	if hits.size() > 200:
@@ -553,12 +555,8 @@ func _run_engine(car: BuggySim, dt: float) -> void:
 		heat = lerpf(heat, 25.0, 1.0 - exp(-dt / 400.0))
 		return
 	var rev := clampf(car.rpm / car.p.redline, 0.0, 1.1)
-	var work := car.throttle * rev
 	oil = maxf(oil - drip * dt * (0.35 + 0.65 * rev), 0.0)
-	# air-cooled: the fan does most of it, the wind helps
-	var cool := fan * (0.30 if belt <= 0.0 else 1.0) * (0.78 + 0.22 * smoothstep(2.0, 20.0, car.speed()))
-	var hot := 20.0 + (42.0 + 48.0 * work) * (1.0 + 0.9 * (1.0 - pressure())) / maxf(cool, 0.1)
-	heat = lerpf(heat, hot, 1.0 - exp(-dt / 55.0))
+	_warm(car, dt)
 	if heat > HOT:
 		_say("hot", "Мотор перегрелся: сбрось газ")
 	if frozen:
@@ -568,6 +566,16 @@ func _run_engine(car: BuggySim, dt: float) -> void:
 	if engine <= 0.0:
 		serial += 1
 		_say("dead", "Мотор заклинило")
+
+
+## The oil gets hot with the work the engine does, with or without damage.
+func _warm(car: BuggySim, dt: float) -> void:
+	var rev := clampf(car.rpm / car.p.redline, 0.0, 1.1)
+	var work := car.throttle * rev
+	# air-cooled: the fan does most of it, the wind helps
+	var cool := fan * (0.30 if belt <= 0.0 else 1.0) * (0.78 + 0.22 * smoothstep(2.0, 20.0, car.speed()))
+	var hot := 20.0 + (42.0 + 48.0 * work) * (1.0 + 0.9 * (1.0 - pressure())) / maxf(cool, 0.1)
+	heat = lerpf(heat, hot, 1.0 - exp(-dt / 55.0))
 
 
 ## Points of the frame, see BuggySim.rebuild(): left then right nose, belly, belly behind, engine

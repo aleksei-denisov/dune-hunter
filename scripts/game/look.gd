@@ -3,14 +3,35 @@ extends Node3D
 ## Sun, moon, sky, weather and the way the picture is finished. The time of day and the weather
 ## are set in one place, `set_sky`, and everything that is lit by hand reads `day`. There are two kinds of picture,
 ## quality and speed, and in both the resolution gives way by itself when the graphics chip
-## cannot keep up, so the ride stays smooth.
+## cannot keep up, so the ride stays smooth. With MetalFX every change of it costs a jolt of a
+## tenth of a second, so there it goes down at most once in a while and up only at a standstill.
 
 const NAMES := ["Качество", "Скорость"]
 const PIXELS := [1.25e6, 0.80e6]                   # the 3D picture is drawn with about this many and scaled up to the window
 const STEPS := [1.0, 0.82, 0.67, 0.55, 0.45, 0.37] # share of them, best first
 const BUDGET := 0.0158                             # s, all that a frame may take at 60 a second
 
-var mode := 0
+# what can be chosen in the setup, and the names of the choices
+const CHOICES := {
+	"smooth": ["Обычное", "MetalFX"],
+	"sharp": ["Сама", "Ниже", "Средняя", "Полная"],
+	"shadows": ["Простые", "Полные"],
+	"nooks": ["Нет", "Есть"],
+	"haze": ["Простой", "Объёмный"],
+	"grass": ["Редкая", "Густая"],
+	"smear": ["Нет", "Слабое", "Сильное"],
+	"eye": ["Нет", "Есть"],
+	"flare": ["Нет", "Есть"],
+	"glow": ["Нет", "Есть"],
+}
+const SETS := [{"smooth": 1, "sharp": 0, "shadows": 1, "nooks": 1, "haze": 1, "grass": 1, "smear": 2, "eye": 1, "flare": 1, "glow": 1},
+		{"smooth": 0, "sharp": 0, "shadows": 0, "nooks": 0, "haze": 0, "grass": 0, "smear": 0, "eye": 0, "flare": 0, "glow": 1}]
+const SHARP := [-1, 4, 2, 0]                       # step that belongs to a choice of sharpness, -1 = it finds its own
+
+signal changed
+
+var wants: Dictionary = SETS[0].duplicate()
+var mode := 0                 # number in SETS, -1 = the player's own mixture
 var step := 0
 var fixed := false            # the resolution stays where it is
 var gpu := 0.0                # s, what a frame costs the graphics chip, smoothed
@@ -128,47 +149,71 @@ func _ready() -> void:
 	RenderingServer.environment_set_volumetric_fog_volume_size(64, 48)
 	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 	var view := get_viewport()
-	# details are gathered over several frames, that smooths the edges as well
-	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_METALFX_TEMPORAL if OS.get_name() == "macOS" else Viewport.SCALING_3D_MODE_FSR2
-	view.msaa_3d = Viewport.MSAA_DISABLED
 	film = Film.new()
 	var all := Compositor.new()
 	all.compositor_effects = [film]
 	we.compositor = all
 	view.size_changed.connect(_fit)
 	RenderingServer.viewport_set_measure_render_time(view.get_viewport_rid(), true)
-	use(mode)
+	_apply()
 	_dice.randomize()
 	set_sky(hour, weather)
 
 
 ## 0 quality, 1 speed.
 func use(kind: int) -> void:
-	mode = clampi(kind, 0, 1)
-	var fine := mode == 0
-	step = 0
+	wants = SETS[clampi(kind, 0, 1)].duplicate()
+	_apply()
+
+
+## One thing of CHOICES.
+func want(what: String, i: int) -> void:
+	if wants.has(what):
+		wants[what] = clampi(i, 0, CHOICES[what].size() - 1)
+		_apply()
+
+
+func _apply() -> void:
+	mode = SETS.find(wants)
 	_patience = 3.0
 	_settle()
+	if SHARP[wants.sharp] >= 0:
+		step = SHARP[wants.sharp]
 	if _env == null:
 		return
-	_env.ssao_enabled = fine
-	_env.volumetric_fog_enabled = fine
+	var view := get_viewport()
+	var mac := OS.get_name() == "macOS"
+	var way := (Viewport.SCALING_3D_MODE_METALFX_TEMPORAL if mac else Viewport.SCALING_3D_MODE_FSR2) if wants.smooth == 1 \
+			else (Viewport.SCALING_3D_MODE_METALFX_SPATIAL if mac else Viewport.SCALING_3D_MODE_FSR)
+	if view.scaling_3d_mode != way:
+		# the new way of scaling smooths the edges by itself
+		view.msaa_3d = Viewport.MSAA_DISABLED if wants.smooth == 1 else Viewport.MSAA_2X
+		view.scaling_3d_mode = way
+	var fine: bool = wants.shadows == 1
+	_env.ssao_enabled = wants.nooks == 1
+	_env.volumetric_fog_enabled = wants.haze == 1
 	_haze()
 	_sun.directional_shadow_max_distance = 180.0 if fine else 110.0
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if fine else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	_sun.directional_shadow_split_1 = 0.07 if fine else 0.14
 	RenderingServer.directional_shadow_atlas_set_size(4096 if fine else 2048, true)
 	_fit()
-
+	changed.emit()
 
 
 ## Every frame. shot = 1 from outside, 0 through the driver's eyes, -1 not driving.
 func develop(shot: int) -> void:
 	if film == null:
 		return
-	film.enabled = shot >= 0
-	film.smear = (1.0 if shot > 0 else 0.6) if mode == 0 else 0.0
-	film.flare = float(shot > 0) * minf(_sun.light_energy / 4.2, 1.0) * (1.0 - _mood.veil) * float(to_sun.y > -0.03 and level > 0.05)
+	# on a big screen the glow alone costs 3 ms, and by day the flare does its work
+	var size := get_window().size
+	var glows: bool = wants.glow == 1 and (size.x * size.y < 3.0e6 or level < 0.5)
+	if _env.glow_enabled != glows:
+		_env.glow_enabled = glows
+	film.enabled = shot >= 0 and wants.smear + wants.eye + wants.flare > 0
+	film.smear = [0.0, 0.5, 1.0][wants.smear] * (1.0 if shot > 0 else 0.6)
+	film.eye = 0.75 * wants.eye
+	film.flare = float(shot > 0) * wants.flare * minf(_sun.light_energy / 4.2, 1.0) * (1.0 - _mood.veil) * float(to_sun.y > -0.03 and level > 0.05)
 	film.to_sun = to_sun
 	film.tint = _sun.light_color
 
@@ -311,7 +356,7 @@ static func _sunlight(high: float) -> Array:
 func _haze() -> void:
 	if _env == null:
 		return
-	_env.fog_density = _mood.haze if mode == 0 else _mood.haze * 1.05 + 0.00008       # the haze that the volume gave
+	_env.fog_density = _mood.haze if wants.haze == 1 else _mood.haze * 1.05 + 0.00008       # the haze that the volume gave
 	_env.volumetric_fog_density = _mood.near
 
 
@@ -333,17 +378,18 @@ func _settle() -> void:
 
 
 ## Every frame, dt in s. Down quickly, up slowly, and after a try that was too much it takes
-## longer until the next one, so the picture does not swing to and fro.
-func pace(dt: float) -> void:
+## longer until the next one, so the picture does not swing to and fro. still = a jolt now would
+## not be noticed.
+func pace(dt: float, still: bool) -> void:
 	var rid := get_viewport().get_viewport_rid()
 	var now := RenderingServer.viewport_get_measured_render_time_gpu(rid) * 0.001
-	watch(dt, now)
+	watch(dt, now, still or wants.smooth == 0)
 
 
-func watch(dt: float, now: float) -> void:
+func watch(dt: float, now: float, still := true) -> void:
 	if now > 0.0 and now < 1.0:
 		gpu = lerpf(gpu, now, 1.0 - exp(-minf(dt, 0.1) * 5.0)) if gpu > 0.0 else now
-	if fixed or gpu <= 0.0:
+	if fixed or gpu <= 0.0 or wants.sharp > 0:
 		return
 	if _wait > 0.0:
 		_wait -= dt
@@ -360,10 +406,14 @@ func watch(dt: float, now: float) -> void:
 		if _tried:
 			_patience = minf(_patience * 2.0, 60.0)
 			_tried = false
-		step += 1 if gpu < BUDGET * 1.35 or step == STEPS.size() - 2 else 2
+		# at once to the one that fits: about half of the cost goes with the number of points
+		var from: float = STEPS[step]
+		step += 1
+		while step < STEPS.size() - 1 and gpu * (0.45 + 0.55 * STEPS[step] / from) > BUDGET * 0.98:
+			step += 1
 		_settle()
 		_fit()
-	elif _calm > _patience and step > 0:
+	elif still and _calm > _patience and step > 0:
 		step -= 1
 		_tried = true
 		_settle()
@@ -373,4 +423,4 @@ func watch(dt: float, now: float) -> void:
 ## The same load at any window size: a big or retina window is drawn smaller and scaled up.
 func _fit() -> void:
 	var size := get_window().size
-	get_viewport().scaling_3d_scale = clampf(sqrt(PIXELS[mode] * STEPS[step] / maxf(size.x * size.y, 1.0)), 0.4, 1.0)
+	get_viewport().scaling_3d_scale = clampf(sqrt(PIXELS[maxi(mode, 0)] * STEPS[step] / maxf(size.x * size.y, 1.0)), 0.35 if wants.smooth == 1 else 0.4, 1.0)

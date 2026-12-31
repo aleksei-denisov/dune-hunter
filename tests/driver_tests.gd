@@ -269,7 +269,19 @@ func _pace() -> void:
 	check(swings <= 4, "and does not swing to and fro (%d changes in a minute)" % swings)
 	run.call(0.009, 90.0)
 	check(look.step == 0, "with time to spare it is fine again")
+	run.call(0.024, 8.0)
+	var coarse := look.step
+	for i in 60 * 90:
+		look.watch(1.0 / 60.0, 0.007, false)
+	check(coarse > 0 and look.step == coarse, "on the move it does not get finer, that would jolt")
+	run.call(0.009, 90.0)
+	check(look.step == 0, "but at a standstill it does")
+	look.want("grass", 0)
+	check(look.mode == -1 and look.wants.grass == 0, "one thing changed makes a mixture of one's own")
+	look.want("sharp", 1)
+	check(look.step == Look.SHARP[1], "a chosen sharpness stays")
 	look.use(1)
+	check(look.mode == 1, "a ready set is recognised")
 	check(not look._env.volumetric_fog_enabled and not look._env.ssao_enabled, "speed leaves out the costly things")
 	look.queue_free()
 

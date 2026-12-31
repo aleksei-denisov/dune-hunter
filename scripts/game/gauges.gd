@@ -1,23 +1,25 @@
 class_name Gauges
 extends Node3D
-## Working instruments: speed, revs, boost, oil pressure, the gear and the lamps of the
+## Working instruments: speed, revs, boost, oil pressure and its heat, the gear and the lamps of the
 ## three differential locks. The faces are drawn into a picture, the needles are moved.
 ## The scales belong to this very buggy: the revs end a little above its limiter, the speed a
 ## little above what it can reach, and without a turbo there is no boost gauge at all.
 
-const AT: Array[Vector3] = [Vector3(-0.275, 0.515, -0.690), Vector3(-0.135, 0.515, -0.690), Vector3(0.000, 0.525, -0.692), Vector3(0.082, 0.525, -0.692)]
-const R: Array[float] = [0.062, 0.062, 0.036, 0.036]
+const AT: Array[Vector3] = [Vector3(-0.275, 0.515, -0.690), Vector3(-0.135, 0.515, -0.690), Vector3(0.000, 0.525, -0.692), Vector3(0.082, 0.525, -0.692), Vector3(0.164, 0.525, -0.692)]
+const R: Array[float] = [0.062, 0.062, 0.036, 0.036, 0.036]
 const FROM := -2.36               # rad, angle of the lowest mark, clockwise from the top
 const TO := 2.36
 const PIX := 512
+const CELLS := 9                 # five faces and eight gears of half the width
+const COLD := 60.0               # °C at the lowest mark of the heat
 const GEARS := "RN123456"
 
 var sim: BuggySim
 var black_paint: Material      # the paint shader of the buggy
 var turbo_case: Node3D         # the ring around the boost gauge
-var _dials: Array[ShaderMaterial] = []      # four and the gear
+var _dials: Array[ShaderMaterial] = []      # five and the gear
 var _nodes: Array[MeshInstance3D] = []
-var _shown: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _shown: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0]
 var _face: Faces
 var _screen: ShaderMaterial    # of the navigator
 var _view: SubViewport
@@ -37,9 +39,9 @@ class Faces extends Control:
 	func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), Color("0c0d0f"))
 		for i in scales.size():
-			_dial(i, ["км/ч", "x1000", "турбо", "масло"][i], scales[i][0], scales[i][1], scales[i][2], scales[i][3])
+			_dial(i, ["км/ч", "x1000", "турбо", "масло", "мотор °C"][i], scales[i][0], scales[i][1], scales[i][2], scales[i][3])
 		for i in GEARS.length():
-			draw_string(Shop.bold(), Vector2(PIX * 4 + i * PIX * 0.5, PIX * 0.70), GEARS[i], HORIZONTAL_ALIGNMENT_CENTER, PIX * 0.5, 280, Color("ffb020"))
+			draw_string(Shop.bold(), Vector2(PIX * 5 + i * PIX * 0.5, PIX * 0.70), GEARS[i], HORIZONTAL_ALIGNMENT_CENTER, PIX * 0.5, 280, Color("ffb020"))
 
 	## Few figures and big ones: on the screen a dial is hardly larger than a coin.
 	func _dial(i: int, name_: String, top: float, big: float, small: float, red: float) -> void:
@@ -61,7 +63,7 @@ class Faces extends Control:
 				draw_line(c + d * r * 0.96, c + d * r * (0.76 if main else 0.84), Color("fbf7ea"), r * (0.050 if main else 0.026), true)
 			if main:
 				var px := int(r * (0.40 if tiny else (0.32 if not long else (0.30 if top / big < 4.5 else 0.25))) * (0.8 if big < 1.0 else 1.0))
-				draw_string(font, c + d * r * (0.53 if i == 0 else 0.56) + Vector2(-r * 0.4, px * 0.36), figure % v, HORIZONTAL_ALIGNMENT_CENTER, r * 0.8, px, Color("fbf7ea"))
+				draw_string(font, c + d * r * (0.53 if i == 0 else 0.56) + Vector2(-r * 0.4, px * 0.36), figure % (v + (COLD if i == 4 else 0.0)), HORIZONTAL_ALIGNMENT_CENTER, r * 0.8, px, Color("fbf7ea"))
 			v += small
 		draw_string(font, c + Vector2(-r * 0.7, r * (0.82 if tiny else 0.74)), name_, HORIZONTAL_ALIGNMENT_CENTER, r * 1.4, int(r * (0.27 if tiny else 0.20)), Color("cfc9b6"))
 
@@ -69,20 +71,20 @@ class Faces extends Control:
 func _init(car: BuggySim) -> void:
 	sim = car
 	_view = SubViewport.new()
-	_view.size = Vector2i(PIX * 8, PIX)
+	_view.size = Vector2i(PIX * CELLS, PIX)
 	_view.disable_3d = true
 	_view.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_face = Faces.new()
 	_face.scales = scales(sim.p)
-	_face.size = Vector2(PIX * 8, PIX)
+	_face.size = Vector2(PIX * CELLS, PIX)
 	_view.add_child(_face)
 	add_child(_view)
 	RenderingServer.frame_post_draw.connect(_keep)
 	var tilt := Basis(Vector3.RIGHT, -0.25)           # a face that looks at the driver
-	for i in 4:
+	for i in 5:
 		_plane(i, R[i] * 0.97, Transform3D(tilt, AT[i] + tilt * Vector3(0, 0, 0.007)), true)
 	# gear display and three lamps over the switches
-	_plane(4, 0.021, Transform3D(tilt, Vector3(0.165, 0.525, -0.6985)), false)
+	_plane(5, 0.021, Transform3D(tilt, Vector3(0.229, 0.525, -0.6985)), false)
 	for i in 4:
 		var lamp := MeshInstance3D.new()
 		var s := SphereMesh.new()
@@ -91,7 +93,7 @@ func _init(car: BuggySim) -> void:
 		s.radial_segments = 16
 		s.rings = 8
 		lamp.mesh = s
-		lamp.position = Vector3(0.220 + i * 0.034, 0.525, -0.698)
+		lamp.position = Vector3(0.264 + i * 0.024, 0.525, -0.698)
 		var m := _glow(Color("ff9a10") if i < 3 else Color("ff1c08"), 0.0)
 		lamp.material_override = m
 		lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -162,7 +164,7 @@ func _plane(cell: int, r: float, at: Transform3D, is_round: bool) -> void:
 	m.set_shader_parameter("needle", is_round)
 	m.set_shader_parameter("light", 0.30 if is_round else 1.6)
 	if is_round:
-		m.set_shader_parameter("part", Vector4(cell / 8.0, 0.0, 1.0 / 8.0, 1.0))
+		m.set_shader_parameter("part", Vector4(float(cell) / CELLS, 0.0, 1.0 / CELLS, 1.0))
 	_dials.append(m)
 	st.set_material(m)
 	var node := MeshInstance3D.new()
@@ -202,9 +204,10 @@ func live(dt: float) -> void:
 			red = float(fmod(_clock, 0.6) < 0.35)
 	_alarm.emission_energy_multiplier = 4.0 * red
 	_alarm.albedo_color = Color("ff1c08") if red > 0.0 else Color("431009")
-	var want: Array[float] = [absf(sim.vx) * 3.6 / _face.scales[0][0], sim.rpm / 1000.0 / _face.scales[1][0], sim.boost / _face.scales[2][0], oil / 8.0]
-	for i in 4:
-		_shown[i] = lerpf(_shown[i], clampf(want[i], 0.0, 1.03), 1.0 - exp(-dt * [9.0, 22.0, 14.0, 3.0][i]))
+	var want: Array[float] = [absf(sim.vx) * 3.6 / _face.scales[0][0], sim.rpm / 1000.0 / _face.scales[1][0], sim.boost / _face.scales[2][0], oil / 8.0,
+			((sim.harm.heat if sim.harm else 80.0) - COLD) / _face.scales[4][0]]
+	for i in 5:
+		_shown[i] = lerpf(_shown[i], clampf(want[i], 0.0, 1.03), 1.0 - exp(-dt * [9.0, 22.0, 14.0, 3.0, 2.0][i]))
 		_dials[i].set_shader_parameter("turn", lerpf(FROM, TO, _shown[i]))
 	for i in 3:
 		var there := i == 2 or sim.p.drivetrain != "RWD"
@@ -212,11 +215,11 @@ func live(dt: float) -> void:
 		_lamps[i].albedo_color = Color("ff9a10") if sim.diff_on[i] and there else Color("4a3210")
 	if sim.gear != _gear:
 		_gear = sim.gear
-		_dials[4].set_shader_parameter("part", Vector4((4.0 + 0.5 * maxi(GEARS.find(sim.gear_label()), 0) + 0.05) / 8.0, 0.21, 0.4 / 8.0, 0.58))
+		_dials[5].set_shader_parameter("part", Vector4((5.0 + 0.5 * maxi(GEARS.find(sim.gear_label()), 0) + 0.05) / CELLS, 0.21, 0.4 / CELLS, 0.58))
 	if _screen:
 		_screen.set_shader_parameter("bright", lerpf(0.30, 1.15, Look.level))
-	for i in 5:
-		_dials[i].set_shader_parameter("light", (0.30 if i < 4 else 1.6) * lerpf(0.42, 1.0, Look.level))
+	for i in 6:
+		_dials[i].set_shader_parameter("light", (0.30 if i < 5 else 1.6) * lerpf(0.42, 1.0, Look.level))
 	_look_again -= dt
 	if _look_again <= 0.0:
 		_look_again = 0.25
@@ -255,4 +258,4 @@ static func scales(p: BuggyParams) -> Array:
 	var full := maxf(p.boost_bar, 0.05)
 	var bar := 0.5 if full <= 0.42 else (1.0 if full <= 0.85 else (2.0 if full <= 1.7 else 3.0))
 	return [[maxf(ceilf(fast / step) * step, 80.0), step, step * 0.25, 9999.0], [revs, by, by * 0.5, red],
-			[bar, 0.5 if bar <= 0.5 else 1.0, bar / 8.0, minf(full * 1.08, bar * 0.97)], [8.0, 4.0, 1.0, 999.0]]
+			[bar, 0.5 if bar <= 0.5 else 1.0, bar / 8.0, minf(full * 1.08, bar * 0.97)], [8.0, 4.0, 1.0, 999.0], [120.0, 60.0, 15.0, Damage.HOT - COLD]]

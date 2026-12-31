@@ -77,6 +77,7 @@ func _ready() -> void:
 	garage = Garage.new(sim, store)
 	garage.done.connect(_toggle_garage)
 	garage.look_wanted.connect(_use_picture)
+	garage.choice_wanted.connect(_use_choice)
 	garage.sky_wanted.connect(_use_sky)
 	garage.living_wanted.connect(_let_live)
 	garage.wash_wanted.connect(_wash)
@@ -96,7 +97,11 @@ func _ready() -> void:
 	if not _auto and sim.harm.level != Damage.OFF and broken is Dictionary:
 		sim.harm.unpack(broken)
 		sim.rebuild()
-	picture.mode = int(OS.get_environment("DH_PIC")) if _auto else int(_kept.get_value("picture", "mode", 0))
+	picture.wants = Look.SETS[clampi(int(OS.get_environment("DH_PIC")) if _auto else int(_kept.get_value("picture", "mode", 0)), 0, 1)].duplicate()
+	if not _auto:
+		for what in picture.wants:
+			picture.wants[what] = clampi(int(_kept.get_value("picture", what, picture.wants[what])), 0, Look.CHOICES[what].size() - 1)
+		picture.step = clampi(int(_kept.get_value("picture", "step", 2)), 0, Look.STEPS.size() - 1)     # where the last ride ended
 	picture.fixed = _auto and OS.get_environment("DH_PACE") == ""
 	picture.hour = float(OS.get_environment("DH_HOUR")) if OS.get_environment("DH_HOUR") != "" else float(_kept.get_value("sky", "hour", Look.AFTERNOON))
 	picture.weather = int(OS.get_environment("DH_WEATHER")) if _auto else int(_kept.get_value("sky", "weather", 0))
@@ -105,9 +110,12 @@ func _ready() -> void:
 	picture.pace_of_day = clampi(int(_kept.get_value("sky", "pace", 0)), 0, Look.PACE.size() - 1)
 	add_child(picture)
 	garage.picture = picture
+	garage.window_is = func(what: String) -> int: return int(hud.counting if what == "counter" else _fills_screen())
 	add_child(weather)
 	terrain = Terrain.new(field)
 	add_child(terrain)
+	picture.changed.connect(func(): terrain.thin(picture.wants.grass == 0))
+	terrain.thin(picture.wants.grass == 0)
 	relief = Relief.new(field)
 	proving = Proving.new(terrain._material)
 	add_child(proving)
@@ -156,6 +164,7 @@ func _ready() -> void:
 	add_child(signs)
 	layer.add_child(signs.flat)
 	hud = Hud.new(sim)
+	hud.counting = bool(_kept.get_value("picture", "counter", true)) and not _auto
 	layer.add_child(hud)
 	paper = BigMap.new(relief, trip, sim)
 	paper.carried.connect(_carry)
@@ -342,7 +351,6 @@ func _process(dt: float) -> void:
 		_air(dt, proving.now.sim.vel)
 		terrain.update(sim.world_x(), sim.world_z())
 		picture.develop(-1)
-		picture.pace(dt)
 		await _picture(dt)
 		return
 	sound.hose = 0.0
@@ -375,7 +383,8 @@ func _process(dt: float) -> void:
 	else:
 		relief.update(here, 4000.0, 1)
 	picture.develop(int(cam_mode != 2))
-	picture.pace(dt)
+	if not paper.visible:
+		picture.pace(dt, sim.speed() < 0.5)
 	await _picture(dt)
 
 
@@ -469,9 +478,27 @@ func _use_picture(kind: int) -> void:
 	picture.use(kind)
 	garage.refresh()
 	hud.say("Картинка: " + Look.NAMES[kind].to_lower())
-	if not _auto:
-		_kept.set_value("picture", "mode", kind)
-		_kept.save(picture_file)
+	_keep_picture()
+
+
+## One choice of the graphics page: see Look.CHOICES, and "counter" and "full" for the window.
+func _use_choice(what: String, i: int) -> void:
+	match what:
+		"counter": hud.counting = i == 1
+		"full": _fill_screen(i == 1)
+		_: picture.want(what, i)
+	_keep_picture()
+
+
+func _keep_picture() -> void:
+	if _auto:
+		return
+	_kept.set_value("picture", "mode", maxi(picture.mode, 0))
+	for what in picture.wants:
+		_kept.set_value("picture", what, picture.wants[what])
+	_kept.set_value("picture", "step", picture.step)
+	_kept.set_value("picture", "counter", hud.counting)
+	_kept.save(picture_file)
 
 
 ## For the self-check: counts frames and saves the picture.
@@ -737,7 +764,11 @@ func _keys(event: InputEvent) -> void:
 			KEY_V: sound.muted = not sound.muted
 			KEY_N: _next_region()
 			KEY_L: _toggle_map()
-			KEY_P: _use_picture(1 - picture.mode)
+			KEY_P: _use_picture(1 if picture.mode == 0 else 0)
+			KEY_J:
+				hud.counting = not hud.counting
+				_keep_picture()
+				garage.refresh()
 			KEY_O: _next_lamps()
 			KEY_ESCAPE:
 				if garage.visible:
@@ -794,6 +825,7 @@ func _exit_tree() -> void:
 		_kept.set_value("sky", "weather", picture.weather)
 		_kept.save(picture_file)
 	if not _auto:
+		_kept.set_value("picture", "step", picture.step)
 		_kept.set_value("damage", "state", sim.harm.pack())
 		_kept.save(picture_file)
 	relief.finish()

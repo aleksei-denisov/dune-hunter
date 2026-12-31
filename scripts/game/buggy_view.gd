@@ -461,7 +461,7 @@ func _cockpit() -> void:
 	gauges = Gauges.new(sim)
 	gauges.black_paint = _mat
 	root.add_child(gauges)
-	for i in 4:
+	for i in 5:
 		var at: Vector3 = Gauges.AT[i]
 		var r: float = Gauges.R[i]
 		var xf := Transform3D(Basis(Vector3.RIGHT, PI / 2 - 0.25), at)

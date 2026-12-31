@@ -68,6 +68,16 @@ class Face extends Control:
 			draw_circle(Vector2(x + 12, 312), 10, amber if on else Color(1, 1, 1, 0.22))
 			_out(font, Vector2(x + 30, 328), names[i], 46, white if on else dim, HORIZONTAL_ALIGNMENT_LEFT, 150)
 			x += 176.0
+		# how hot the engine is: a little thermometer that fills up
+		if sim.harm:
+			var hot: float = sim.harm.heat
+			var c := white if hot < Damage.HOT - 15.0 else (amber if hot < Damage.HOT else Color("ff4a2a"))
+			var full := clampf((hot - Gauges.COLD) / 120.0, 0.05, 1.0)
+			draw_line(Vector2(580, 284), Vector2(580, 318), Color(0.05, 0.03, 0.02, 0.62), 16.0)
+			draw_circle(Vector2(580, 322), 14.0, Color(0.05, 0.03, 0.02, 0.62))
+			draw_line(Vector2(580, 318 - 36.0 * full), Vector2(580, 318), c, 8.0)
+			draw_circle(Vector2(580, 322), 9.5, c)
+			_out(font, Vector2(602, 328), "%d°" % roundi(hot), 46, c, HORIZONTAL_ALIGNMENT_LEFT, 130)
 		if air_show > 0.0:
 			_out(font, Vector2(24, 388), "в воздухе %.1f с" % air, 48, Color(1, 0.86, 0.45, minf(air_show, 1.0)), HORIZONTAL_ALIGNMENT_LEFT, 420)
 		x = 696.0

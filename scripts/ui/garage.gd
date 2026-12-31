@@ -94,6 +94,7 @@ var sim: BuggySim
 var store: SetupStore
 var proving: Proving
 var picture: Look
+var window_is := func(_what: String) -> int: return 0      # "counter" or "full": 0 or 1
 var before: BuggyParams       # what is compared with
 var figures := {}             # of the setup now
 var figures_was := {}
@@ -178,9 +179,9 @@ func _ready() -> void:
 	column.add_theme_constant_override("separation", 8)
 	left.add_child(column)
 	_top(column)
-	_pages = Shop.Selector.new(["Подвеска", "Мотор", "Привод", "Руль", "Погода", "Ремонт"], 48.0)
+	_pages = Shop.Selector.new(["Подвеска", "Мотор", "Привод", "Руль", "Погода", "Ремонт", "Графика"], 48.0)
 	_pages.above = true
-	_pages.letters = 17
+	_pages.letters = 16
 	_pages.chosen.connect(func(i: int): _tabs.current_tab = i)
 	column.add_child(_pages)
 	_tabs = TabContainer.new()
@@ -198,19 +199,7 @@ func _ready() -> void:
 	_table(wheel, STEERING)
 	_outside(_page("Погода"))
 	_repairs(_page("Ремонт"))
-	_heading(wheel, "Картинка")
-	var kinds := Shop.Selector.new(Look.NAMES)
-	kinds.chosen.connect(func(i: int):
-		_clicks.hit(1)
-		look_wanted.emit(i))
-	wheel.add_child(kinds)
-	_refresh.append(func(): kinds.pick(picture.mode if picture else 0))
-	var l := Label.new()
-	l.text = "«Скорость» рисует проще и быстрее. В обоих режимах чёткость сама снижается, если кадры проседают, и возвращается, когда есть запас."
-	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.add_theme_color_override("font_color", Shop.FADED)
-	l.add_theme_font_size_override("font_size", 16)
-	wheel.add_child(l)
+	_graphics(_page("Графика"))
 	_tabs.tab_changed.connect(func(i: int):
 		_pages.pick(i)
 		_clicks.hit(1)
@@ -405,6 +394,7 @@ func _right() -> void:
 
 signal done
 signal look_wanted(kind: int)
+signal choice_wanted(what: String, i: int)
 signal sky_wanted(hour: float, weather: int, lamps: int)
 signal living_wanted(roams: bool, pace: int)
 signal wash_wanted
@@ -666,6 +656,38 @@ func _outside(page: Control) -> void:
 			"На ходу раз в несколько минут приходит другая погода. Меняется она постепенно, а земля сохнет ещё пару минут после дождя.")
 	_switch(page, "Фары", Look.LAMPS, func(): return Look.lamps, func(i): tell.call(picture.hour, picture.weather, i),
 			"Сами: загораются в темноте, в дождь, туман и бурю. На ходу их переключает клавиша O.")
+
+
+## How the picture is made. The proving ground on the right shows most of it at once.
+func _graphics(page: Control) -> void:
+	var one := func(what: String, title: String, hint: String):
+		_switch(page, title, Look.CHOICES[what], func(): return picture.wants[what] if picture else 0, func(i):
+				choice_wanted.emit(what, i)
+				refresh(), hint)
+	_heading(page, "Всё сразу")
+	_switch(page, "Набор", Look.NAMES, func(): return picture.mode if picture else 0, func(i):
+			look_wanted.emit(i)
+			refresh(),
+			"Качество: всё включено. Скорость: проще и быстрее. Если менять строки ниже, получится свой набор. На ходу наборы переключает клавиша P.")
+	_heading(page, "Чёткость")
+	one.call("smooth", "Сглаживание", "MetalFX собирает детали из нескольких кадров: чище края и трава. Обычное легче, на полном экране прибавит кадров.")
+	one.call("sharp", "Чёткость", "Сама: снижается, если кадры проседают, и возвращается на стоянке. Остальные держатся всегда, даже если кадров не хватает.")
+	_heading(page, "Мир")
+	one.call("shadows", "Тени", "Простые видны ближе и грубее.")
+	one.call("nooks", "Тень в углах", "Мягкое затемнение в щелях, под машиной и у камней.")
+	one.call("haze", "Воздух", "Объёмный: в пыли и тумане видны лучи солнца и фар.")
+	one.call("grass", "Трава", "Редкая заметно облегчает степь, самое тяжёлое место.")
+	_heading(page, "Камера")
+	one.call("smear", "Смазывание на скорости", "Размывает то, что проносится мимо. Сам багги остаётся чётким.")
+	one.call("eye", "Привыкание глаза", "В тени картинка понемногу светлеет, на солнце темнеет.")
+	one.call("flare", "Блики от солнца", "Лучи и пятна в объективе, только на виде снаружи.")
+	one.call("glow", "Свечение", "Яркое слегка светится: фары, солнце, блики на краске. На полном экране днём выключается само, чтобы хватало кадров.")
+	_heading(page, "Экран")
+	for r in [["counter", "Счётчик кадров", "В углу: кадры в секунду и самый долгий кадр. На ходу его включает клавиша J."], ["full", "На весь экран", "То же делает F11 или Option + Enter."]]:
+		var what: String = r[0]
+		_switch(page, r[1], ["Нет", "Есть"], func(): return window_is.call(what), func(i):
+				choice_wanted.emit(what, i)
+				refresh(), r[2])
 
 
 ## What is broken, and how much may break.

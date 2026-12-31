@@ -14,6 +14,7 @@ enum {TUFT, BUSH, STONE}      # plants come in three grades of detail: mesh = ki
 const PATCHES := 3            # the plants of a tile are drawn in 3 x 3 patches, those out of sight not at all
 const FINE := 34.0            # m to the middle of a patch: so far every blade is drawn, then the grade below
 
+var _thin := false             # fewer plants
 var field: WorldField
 var _at_once := clampi(OS.get_processor_count() - 2, 2, 6)     # tiles built at the same time
 var origin_x := 0.0
@@ -140,6 +141,27 @@ func _collect() -> void:
 		_drop_old()
 
 
+## Fewer plants and coarser ones, for a graphics chip that has enough to do.
+func thin(on: bool) -> void:
+	if on == _thin:
+		return
+	_thin = on
+	for inst in find_children("*", "MultiMeshInstance3D", true, false):
+		_grade(inst)
+
+
+func _grade(inst: MultiMeshInstance3D) -> void:
+	var kind: int = inst.get_meta("plant", -1)
+	if kind < 0:
+		return
+	inst.multimesh.visible_instance_count = ceili(inst.multimesh.instance_count * 0.5) if _thin else -1
+	var so_far := FINE * 0.6 if _thin else FINE
+	if kind == 1:
+		inst.visibility_range_end = so_far
+	elif kind == 2:
+		inst.visibility_range_begin = so_far
+
+
 func _attach(k: Vector3i, out: Array) -> void:
 	var mesh := ArrayMesh.new()
 	var four := Mesh.ARRAY_CUSTOM_RGBA_FLOAT
@@ -161,18 +183,23 @@ func _attach(k: Vector3i, out: Array) -> void:
 		if k.x > 0 or kind == TUFT:
 			inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		node.add_child(inst)
+		if kind != STONE:
+			inst.set_meta("plant", 1 if k.x == 0 else 0)
+			_grade(inst)
 		if k.x == 0 and kind != STONE:
 			var plain := _many(_meshes[kind + 3], true, list[1])
 			plain.cast_shadow = inst.cast_shadow
-			inst.visibility_range_end = FINE
 			inst.visibility_range_end_margin = 1.5
-			plain.visibility_range_begin = FINE
 			plain.visibility_range_begin_margin = 1.5
+			plain.set_meta("plant", 2)
+			_grade(plain)
 			node.add_child(plain)
 		if kind == TUFT:
 			# a few broad blades are enough for the shadow
 			var shade := _many(_meshes[TUFT + 6], true, list[1])
 			shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			shade.set_meta("plant", 0)
+			_grade(shade)
 			node.add_child(shade)
 
 
