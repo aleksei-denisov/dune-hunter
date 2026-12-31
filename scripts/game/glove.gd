@@ -90,9 +90,7 @@ func _bind(material: Material) -> void:
 	a[Mesh.ARRAY_BONES] = bones
 	a[Mesh.ARRAY_WEIGHTS] = weights
 	a[Mesh.ARRAY_CUSTOM0] = flat
-	var made := ArrayMesh.new()
-	made.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
-	made.surface_set_material(0, material)
+	var made := Parts.shared(a, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT, material)
 	var m := MeshInstance3D.new()
 	m.mesh = made
 	m.skin = skin_

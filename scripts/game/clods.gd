@@ -13,6 +13,7 @@ var held := 0                 # lumps on the buggy now
 var _on := MultiMesh.new()
 var _off := MultiMesh.new()
 var _off_node := MultiMeshInstance3D.new()
+var node := MultiMeshInstance3D.new()     # with those that sit
 var _spots: Array[Transform3D] = []      # where one can sit, y away from the metal
 var _size := PackedFloat32Array()        # m, of the full lump
 var _grown := PackedFloat32Array()       # 0 .. 1
@@ -46,8 +47,8 @@ func _init(car: BuggySim, shell: Node3D, belly: float, wheels: Array, grain: Tex
 		_size.append(0.010 + 0.036 * pow(_dice.randf(), 2.2))
 		_grown.append(0.0)
 		_color.append(Color.WHITE)
-	var node := MultiMeshInstance3D.new()
 	node.multimesh = _on
+	node.hide()
 	node.custom_aabb = AABB(Vector3(-2, -2, -3), Vector3(4, 4, 6))
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(node)
@@ -90,19 +91,19 @@ static func lump() -> ArrayMesh:
 func _find_spots(shell: Node3D, belly: float, wheels: Array) -> void:
 	var faces := []
 	var sum := 0.0
-	for node: MeshInstance3D in shell.find_children("*", "MeshInstance3D", true, false):
-		if not (node.mesh is ArrayMesh) or not node.is_visible():
+	for it: MeshInstance3D in shell.find_children("*", "MeshInstance3D", true, false):
+		if not (it.mesh is ArrayMesh) or not it.is_visible():
 			continue
 		var skip := false
 		var xf := Transform3D.IDENTITY
-		var up: Node = node
+		var up: Node = it
 		while up and up != shell:
 			skip = skip or up is Driver or up is Gauges
 			xf = (up as Node3D).transform * xf
 			up = up.get_parent()
 		if skip:
 			continue
-		var a: Array = node.mesh.surface_get_arrays(0)
+		var a: Array = it.mesh.surface_get_arrays(0)
 		if a.is_empty() or a[Mesh.ARRAY_VERTEX] == null:
 			continue
 		var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
@@ -224,6 +225,8 @@ func rebase(dx: float, dz: float) -> void:
 
 
 func live(dt: float) -> void:
+	node.visible = held > 0
+	_off_node.visible = not _fly.is_empty()
 	for f in _fly:
 		f[4] -= dt
 		# light and rough: the air stops it much sooner than the buggy

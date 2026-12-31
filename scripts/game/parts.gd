@@ -320,8 +320,26 @@ func mesh(material: Material) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.create_from_arrays(a)
 	st.index()
-	st.set_material(material)
-	return st.commit()
+	return _graded(st.commit_to_arrays(), material, 0, [])
+
+
+## Corners that faces share are worked out once, and from further away, where it would not be
+## seen, the engine draws the same shape with fewer triangles.
+static func shared(a: Array, format: int, material: Material) -> ArrayMesh:
+	var loose := ArrayMesh.new()
+	loose.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, format)
+	var st := SurfaceTool.new()
+	st.create_from(loose, 0)
+	st.index()
+	return _graded(st.commit_to_arrays(), material, format, [])
+
+
+static func _graded(arrays: Array, material: Material, format: int, bones: Array) -> ArrayMesh:
+	var m := ImporterMesh.new()
+	m.add_surface(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, material, "", format)
+	if arrays[Mesh.ARRAY_INDEX] != null and arrays[Mesh.ARRAY_INDEX].size() > 600:
+		m.generate_lods(25.0, 60.0, bones)
+	return m.get_mesh()
 
 
 ## An arm or a leg in one piece: built straight along y from 0, it bends at y = joint.
@@ -345,9 +363,8 @@ func limb(parent: Node3D, material: Material, joint: float, soft := 0.06) -> Ske
 	a[Mesh.ARRAY_BONES] = bones
 	a[Mesh.ARRAY_WEIGHTS] = weights
 	a[Mesh.ARRAY_CUSTOM0] = straight
-	var made := ArrayMesh.new()
-	made.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
-	made.surface_set_material(0, material)
+	var format := Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT
+	var made := shared(a, format, material)
 	var bent := Skeleton3D.new()
 	parent.add_child(bent)
 	var skin_ := Skin.new()

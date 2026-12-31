@@ -55,7 +55,9 @@ void sky() {
 	} else {
 	vec3 d = normalize(vec3(EYEDIR.x, max(EYEDIR.y, 0.002), EYEDIR.z));
 	vec3 c = vec3(0.0); float mu = dot(d, sun);
-	if (sun.y > -0.22) { c = air(d); }
+	bool hidden = veil > 0.9;       // behind rain or fog a tenth of it shows, a rough guess will do
+	if (hidden) { c = mix(vec3(0.55, 0.62, 0.72), vec3(0.22, 0.36, 0.62), smoothstep(0.0, 0.5, d.y)) * level; }
+	else if (sun.y > -0.22) { c = air(d); }
 	if (dusk > 0.01) {
 		vec2 way = normalize(sun.xz + 0.0001);
 		float toward = 0.5 + 0.5 * dot(normalize(d.xz + 0.0001), way);
@@ -79,7 +81,7 @@ void sky() {
 	c = mix(c, lit * (0.42 + 1.3 * pow(max(mu, 0.0), 5.0)) + c * 0.45, cir);
 	vec2 k = d.xz / (d.y + 0.11) * 0.95 + 4.7; float den = fbm(k + 0.35 * fbm(k * 2.3)); float cov = smoothstep(0.50 - 0.16 * cover, 0.68 - 0.12 * cover, den) * smoothstep(0.015, 0.07, d.y) * smoothstep(0.55 + cover, 0.25 + cover * 0.5, d.y);
 	vec3 from = sun.y > -0.05 ? sun : moon;
-	vec2 to = normalize(from.xz) * 0.10; float sh = 0.0; for (int i = 1; i <= 4; i++) { sh += max(fbm(k + to * float(i) + 0.35 * fbm((k + to * float(i)) * 2.3)) - 0.52, 0.0); }
+	vec2 to = normalize(from.xz) * 0.10; float sh = hidden ? 0.1 : 0.0; for (int i = 1; i <= (hidden ? 0 : 4); i++) { sh += max(fbm(k + to * float(i) + 0.35 * fbm((k + to * float(i)) * 2.3)) - 0.52, 0.0); }
 	float light = exp(-sh * 7.0); vec3 cc = mix(c * 0.70 + vec3(0.13, 0.12, 0.14) * level, lit * 1.05, light) + lit * pow(max(mu, 0.0), 12.0) * (1.0 - cov) * 1.5;
 	c = mix(c, cc, cov * 0.88);
 	// a veil is lighter low down and around the sun

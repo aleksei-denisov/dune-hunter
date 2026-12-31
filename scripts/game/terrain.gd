@@ -11,6 +11,8 @@ const ROOTS := 2              # coarse tiles kept on every side
 const SPLIT := 1.15           # a tile splits when the camera is closer than this many sizes
 const ATTACH_PER_FRAME := 2
 enum {TUFT, BUSH, STONE}      # plants come in three grades of detail: mesh = kind + 3 * level
+const PATCHES := 3            # the plants of a tile are drawn in 3 x 3 patches, those out of sight not at all
+const FINE := 34.0            # m to the middle of a patch: so far every blade is drawn, then the grade below
 
 var field: WorldField
 var _at_once := clampi(OS.get_processor_count() - 2, 2, 6)     # tiles built at the same time
@@ -159,6 +161,14 @@ func _attach(k: Vector3i, out: Array) -> void:
 		if k.x > 0 or kind == TUFT:
 			inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		node.add_child(inst)
+		if k.x == 0 and kind != STONE:
+			var plain := _many(_meshes[kind + 3], true, list[1])
+			plain.cast_shadow = inst.cast_shadow
+			inst.visibility_range_end = FINE
+			inst.visibility_range_end_margin = 1.5
+			plain.visibility_range_begin = FINE
+			plain.visibility_range_begin_margin = 1.5
+			node.add_child(plain)
 		if kind == TUFT:
 			# a few broad blades are enough for the shadow
 			var shade := _many(_meshes[TUFT + 6], true, list[1])
@@ -386,7 +396,24 @@ func _scatter(k: Vector3i, x0: float, z0: float, size: float, h: PackedFloat32Ar
 			var basis_ := Basis(Vector3(st.z, -st.z * n.x / n.y, 0), Vector3(0, tall, 0), Vector3(0, -st.z * n.z / n.y, st.z))
 			lists[2][1].append(Transform3D(basis_, Vector3(st.x - x0, field.bare_height(st.x, st.y), st.y - z0)))
 			lists[2][2].append((Color("8d857a").lerp(Color("a85a38"), w[WorldField.CANYON]) * (0.8 + 0.4 * st.w)).srgb_to_linear())
-	return lists.filter(func(l): return not l[1].is_empty()).map(func(l): return [l[0], _packed(l[1], l[2])])
+	var out := []
+	for l in lists:
+		if l[0] == STONE:
+			if not l[1].is_empty():
+				out.append([STONE, _packed(l[1], l[2])])
+			continue
+		var patches := []
+		for i in PATCHES * PATCHES:
+			patches.append([[], []])
+		for i in l[1].size():
+			var o: Vector3 = l[1][i].origin
+			var p: Array = patches[mini(int(o.x / size * PATCHES), PATCHES - 1) + PATCHES * mini(int(o.z / size * PATCHES), PATCHES - 1)]
+			p[0].append(l[1][i])
+			p[1].append(l[2][i])
+		for p in patches:
+			if not p[0].is_empty():
+				out.append([l[0], _packed(p[0], p[1])])
+	return out
 
 
 ## One tuft: blades that lean outwards and droop, a few of them stalks with ears.
