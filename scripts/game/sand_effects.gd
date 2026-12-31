@@ -219,6 +219,10 @@ func rebase(dx: float, dz: float) -> void:
 	_rut_node.position -= Vector3(dx, 0, dz)
 
 
+func fade_ruts(middle: Vector2) -> void:
+	((_ruts.mesh as PlaneMesh).material as ShaderMaterial).set_shader_parameter("middle", middle)
+
+
 ## Dust knocked out from under a landing buggy. speed: m/s into the ground.
 func burst(speed: float) -> void:
 	var s := sim.surfaces[2]

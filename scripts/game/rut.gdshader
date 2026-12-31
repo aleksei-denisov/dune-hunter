@@ -9,11 +9,14 @@ varying vec3 side;
 varying vec3 fore;
 varying vec3 up_n;
 varying float metres;
+varying vec2 spot;
+uniform vec2 middle = vec2(1e7);     // around the buggy the ground shows the tracks itself, see prints.gd
 
 void vertex() {
 	side = normalize(MODEL_MATRIX[0].xyz);
 	up_n = normalize(MODEL_MATRIX[1].xyz);
 	fore = normalize(MODEL_MATRIX[2].xyz);
+	spot = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
 	metres = length(MODEL_MATRIX[2].xyz);
 }
 
@@ -33,6 +36,8 @@ void fragment() {
 	ALBEDO = COLOR.rgb * (rubber > 0.5 ? 1.0 : mix(1.25, 0.78 + 0.22 * lug, bed));
 	ALBEDO *= 1.0 - 0.5 * wetness;
 	ALPHA = COLOR.a * mix(1.0 - smoothstep(0.80, 1.0, a), 1.0 - smoothstep(0.6, 0.75, a), rubber);
+	vec2 off = abs(spot - middle);
+	ALPHA *= smoothstep(56.0, 62.0, max(off.x, off.y));
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 	ROUGHNESS = 0.95;
 	SPECULAR = 0.15;

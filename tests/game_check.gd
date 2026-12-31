@@ -64,6 +64,13 @@ func _run() -> void:
 	key(KEY_W, true)
 	await wait(180)
 	check(sim.vx > 5.0, "W drives forward, %.0f km/h" % (sim.vx * 3.6))
+	var tracks: Prints = main.prints
+	var car_at := Vector2(sim.world_x(), sim.world_z())
+	var marked := 0
+	for t in tracks._last:
+		marked += int(t != null and t.run > 3.0 and car_at.distance_to(t.at) < 4.0)
+	check(marked >= 2, "wheels leave tracks (%d)" % marked)
+	check(absf(tracks.near.cx - car_at.x) < 3.0 and absf(tracks.far.cz - car_at.y) < 3.0, "the pictures of the tracks follow the buggy")
 	key(KEY_D, true)
 	var h0 := sim.heading()
 	await wait(45)

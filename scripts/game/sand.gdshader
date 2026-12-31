@@ -15,9 +15,15 @@ uniform sampler2D t_soil : repeat_enable, filter_linear_mipmap_anisotropic;     
 uniform sampler2D c_soil : repeat_enable, filter_linear_mipmap_anisotropic;       // their colour
 uniform sampler2D t_mud : repeat_enable, filter_linear_mipmap_anisotropic;        // 8 m of dried mud
 uniform sampler2D t_rock : repeat_enable, filter_linear_mipmap;
+// tracks, see prints.gd: r = height (0.5 = untouched, 0 and 1 = 6 cm), g = pressed, b = rubber
+uniform sampler2D prints_near : repeat_enable, filter_linear;      // 32 m
+uniform sampler2D prints_far : repeat_enable, filter_linear;       // 128 m
+uniform vec2 prints_origin;
+uniform vec2 prints_middle = vec2(1e7);
 global uniform float wetness;      // 1 = it has rained
 
 varying vec3 place;
+varying vec2 spot;                 // in the world
 varying float snow_v;
 varying vec3 up_n;
 varying vec4 lat;
@@ -26,6 +32,7 @@ varying vec4 kinds;
 
 void vertex() {
 	place = VERTEX;
+	spot = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
 	snow_v = COLOR.a;
 	up_n = NORMAL;
 	lat = CUSTOM0;
@@ -74,8 +81,42 @@ void lay_road(inout vec3 col, inout float rough, inout float bare, float side, f
 	}
 }
 
+// height in m, pressed, rubber
+vec3 print_at(vec2 at, float fine) {
+	vec3 t = fine > 0.99 ? textureLod(prints_near, at / 32.0, 0.0).rgb : textureLod(prints_far, at / 128.0, 0.0).rgb;
+	if (fine > 0.01 && fine <= 0.99) { t = mix(t, textureLod(prints_near, at / 32.0, 0.0).rgb, fine); }
+	return vec3((t.r - 0.502) * 0.12, t.gb);
+}
+
 void fragment() {
 	float dist = length(VERTEX);
+	// how the tyres have changed the ground here
+	vec3 track = vec3(0.0);
+	vec2 track_slope = vec2(0.0);
+	float track_shade = 0.0;
+	vec2 off = abs(spot - prints_middle);
+	float reach = max(off.x, off.y);
+	if (reach < 62.0) {
+		vec2 at = spot + prints_origin;
+		float px = max(length(dFdx(spot)), length(dFdy(spot)));
+		float fine = (1.0 - smoothstep(13.0, 15.0, reach)) * (1.0 - smoothstep(0.02, 0.05, px));
+		track = print_at(at, fine);
+		if (fine > 0.3 && abs(track.x) > 0.002) {      // one sees down into it: the far wall more than the near one
+			vec3 look = (INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz;
+			at += clamp(look.xz / max(look.y, 0.25), -2.0, 2.0) * track.x;
+			track = print_at(at, fine);
+		}
+		float e = mix(0.075, 0.018, fine);
+		float right = print_at(at + vec2(e, 0.0), fine).x;
+		float left = print_at(at - vec2(e, 0.0), fine).x;
+		float down = print_at(at + vec2(0.0, e), fine).x;
+		float up = print_at(at - vec2(0.0, e), fine).x;
+		float edge = 1.0 - smoothstep(56.0, 62.0, reach);
+		float calm = edge * (1.0 - 0.8 * smoothstep(0.05, 0.25, px));
+		track_slope = vec2(right - left, down - up) / (2.0 * e) * calm;
+		track_shade = clamp((0.25 * (right + left + up + down) - track.x) * 60.0, -0.25, 0.6) * calm;
+		track *= edge;
+	}
 	vec2 ground = place.xz;
 	vec3 dx = dFdx(place);
 	vec3 dy = dFdy(place);
@@ -120,6 +161,7 @@ void fragment() {
 		vec3 s = textureGrad(t_soil, ground / 4.0, dx.xz / 4.0, dy.xz / 4.0).rgb;
 		vec3 c = textureGrad(c_soil, ground / 4.0, dx.xz / 4.0, dy.xz / 4.0).rgb;
 		c *= c;
+		c = mix(c, vec3(0.250, 0.172, 0.108) * (0.85 + 0.3 * fine), clamp(track.y * 1.5, 0.0, 0.96));      // stones are pressed under
 		// bare earth of its own colour shows between what the map paints
 		vec3 tint = mix(paint, vec3(0.34, 0.235, 0.150), 0.22 + 0.35 * smoothstep(0.42, 0.62, 0.5 * mid + 0.5 * fine));
 		col += tint * mix(vec3(1.0), c / vec3(0.315, 0.215, 0.135), 0.75) * soil;
@@ -131,6 +173,7 @@ void fragment() {
 		g += (m.rg - 0.5) * 1.6 * mud;
 		ao -= 0.35 * (1.0 - m.b) * sharp * mud;
 	}
+	g *= 1.0 - min(track.y * 1.4, 0.93);
 	vec3 bumpy = normalize(n - vec3(g.x, 0.0, g.y));
 	float rough = 0.95;
 
@@ -169,6 +212,18 @@ void fragment() {
 		}
 		bumpy = normalize(mix(n, bumpy, bare));
 		ao = mix(1.0, ao, bare);
+	}
+
+	if (reach < 62.0) {
+		// fresh soil from below is darker, what was thrown up at the sides dries lighter
+		float deep = clamp(-track.x / 0.06, 0.0, 1.0);
+		float high = clamp(track.x / 0.03, 0.0, 1.0);
+		float white = smoothstep(0.55, 0.75, col.b);
+		col *= 1.0 - mix(0.16, 0.05, white) * track.y - mix(0.30, 0.14, white) * deep + 0.07 * high;
+		col *= 1.0 - 0.45 * track_shade;
+		col = mix(col, vec3(0.022), 0.72 * clamp(track.z, 0.0, 1.0));
+		bumpy = normalize(bumpy - vec3(track_slope.x, 0.0, track_slope.y) * 1.25);
+		ao *= 1.0 - 0.5 * max(track_shade, 0.0);
 	}
 
 	float gloss = 0.2;

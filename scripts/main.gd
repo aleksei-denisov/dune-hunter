@@ -10,6 +10,7 @@ var view: BuggyView
 var terrain: Terrain
 var effects: SandEffects
 var trample: Trample
+var prints: Prints
 var sound: BuggySound
 var hud: Hud
 var relief: Relief
@@ -118,6 +119,10 @@ func _ready() -> void:
 	trample = Trample.new(sim)
 	add_child(trample)
 	terrain.plants.set_shader_parameter("trample", trample.get_texture())
+	prints = Prints.new(sim, view.grain)
+	add_child(prints)
+	terrain._material.set_shader_parameter("prints_near", prints.near.get_texture())
+	terrain._material.set_shader_parameter("prints_far", prints.far.get_texture())
 	effects = SandEffects.new(sim, view.grain)
 	add_child(effects)
 	sound = BuggySound.new()
@@ -484,6 +489,8 @@ func _picture(dt: float) -> void:
 ## The grass shader has to know where the buggy is and what it has run over.
 func _bend_grass(dt: float) -> void:
 	trample.update(dt)
+	prints.update(dt, terrain._material)
+	effects.fade_ruts(terrain._material.get_shader_parameter("prints_middle"))
 	var way := Vector2(sim.vel.x, sim.vel.z)
 	var nose := Vector2(-sim.basis.z.x, -sim.basis.z.z)
 	terrain.plants.set_shader_parameter("heading", way.normalized() if way.length() > 0.5 else nose.normalized())
