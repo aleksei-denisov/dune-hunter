@@ -92,7 +92,12 @@ func _ready() -> void:
 	sim.harm.level = int(OS.get_environment("DH_HARM")) if _auto else clampi(int(_kept.get_value("damage", "level", Damage.REAL)), 0, 2)
 	if not _auto:
 		for part in sim.harm.strength:
-			sim.harm.strengthen(part, _kept.get_value("strength", part, 1.0))
+			var times = _kept.get_value("strength", part, 1.0)
+			if _kept.has_section_key("strength", part) and not _kept.has_section_key("strength", "made") and (times is float or times is int):
+				times /= Damage.MADE[part]            # written when 100 % was weaker
+			sim.harm.strengthen(part, times)
+			_kept.set_value("strength", part, sim.harm.strength[part])
+		_kept.set_value("strength", "made", 2)
 	var broken = _kept.get_value("damage", "state", {})
 	if not _auto and sim.harm.level != Damage.OFF and broken is Dictionary:
 		sim.harm.unpack(broken)
@@ -356,6 +361,7 @@ func _process(dt: float) -> void:
 	sound.hose = 0.0
 	sound.still = 0.0
 	hud.report(sim.harm.news)
+	sim.harm.outside = 22.0 + 10.0 * cos((picture.hour - 15.0) / 24.0 * TAU) - 7.0 * Look.rain
 	if not paper.visible:
 		picture.go_on(dt)
 	view.draw(Engine.get_physics_interpolation_fraction())
@@ -407,7 +413,10 @@ func _wash() -> void:
 	view.wash()
 
 
-## The spanner in the setup: up on the jack, and everything broken is replaced.
+var _marked := []             # on the sheet, when the spanner was taken
+
+
+## The spanner in the setup: up on the jack, and what is ticked on the sheet is replaced, or everything.
 func _mend() -> void:
 	if view.washing >= 0.0:
 		return
@@ -417,14 +426,16 @@ func _mend() -> void:
 			return
 		proving.restart()
 		proving.hold = true
-	view.mend()
+		_marked = garage.sheet.take()
+	view.mend(_marked)
 
 
 func _repaired() -> void:
 	sim.harm.news.clear()
 	sim.rebuild()
 	proving.fit()
-	garage._say("Готово: багги как новый.")
+	var left := sim.harm.faults().size()
+	garage._say("Готово: багги как новый." if left == 0 else "Готово, отмеченное починено. Осталось неисправностей: %d." % left)
 
 
 func _use_harm(level: int) -> void:

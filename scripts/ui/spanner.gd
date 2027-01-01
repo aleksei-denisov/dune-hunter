@@ -6,6 +6,7 @@ signal taken
 
 var busy := false: set = _set_busy
 var needed := false: set = _set_needed     # something is broken
+var only := 0: set = _set_only             # so many things are ticked on the sheet
 var _over := false
 
 
@@ -30,6 +31,12 @@ func _set_busy(on: bool) -> void:
 func _set_needed(on: bool) -> void:
 	if on != needed:
 		needed = on
+		queue_redraw()
+
+
+func _set_only(n: int) -> void:
+	if n != only:
+		only = n
 		queue_redraw()
 
 
@@ -78,7 +85,7 @@ func _draw() -> void:
 	draw_circle(c, 9.0, Color("8f2417"), true, -1.0, true)
 	draw_circle(c + Vector2(-2, -3), 5.0, Color(1, 0.75, 0.6, 0.18), true, -1.0, true)
 	draw_texture_rect(Shop.pic("screw"), Rect2(c - Vector2(6, 6), Vector2(12, 12)), false)
-	var word := "быстрее  R" if busy else "починить  R" if needed else "всё цело"
-	var box := Rect2(size.x * 0.5 - 58.0, size.y - 27.0, 116.0, 25.0)
+	var word := "быстрее  R" if busy else "починить %d  R" % only if only > 0 and needed else "починить всё  R" if needed else "всё цело"
+	var box := Rect2(size.x * 0.5 - 64.0, size.y - 27.0, 128.0, 25.0)
 	Shop.lay(self, "tape_sand", box, 4.0)
 	draw_string(Shop.bold() if _over else Shop.plain(), box.position + Vector2(0, 18), word, HORIZONTAL_ALIGNMENT_CENTER, box.size.x, 16, Color("3a2212"))

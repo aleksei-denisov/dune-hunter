@@ -697,20 +697,21 @@ func _substep(h: float) -> void:
 	var engine_torque := 0.0
 	var extra_inertia := 0.0
 	var thr := throttle * tc_factor
+	var idle := p.idle_rpm * (harm.idles() if harm else 1.0)
 	clutch_slipping = false
 	if gear < 0 and -vel.dot(-basis.z) > p.reverse_max_speed:
 		thr = 0.0
 	if gear == 0 or clutch_open:
-		rpm = lerpf(rpm, p.idle_rpm + thr * (p.redline - p.idle_rpm - 500.0), 0.02)
+		rpm = lerpf(rpm, idle + thr * (p.redline - idle - 500.0), 0.02)
 	elif shifting():
-		rpm = lerpf(rpm, maxf(p.idle_rpm, input_rpm), 0.02)
-	elif input_rpm < minf(p.clutch_rpm, p.redline * 0.45) and (thr > 0.05 or input_rpm < p.idle_rpm):
+		rpm = lerpf(rpm, maxf(idle, input_rpm), 0.02)
+	elif input_rpm < minf(p.clutch_rpm, p.redline * 0.45) and (thr > 0.05 or input_rpm < idle):
 		# the auto clutch slips, the engine is held near the bite point
 		clutch_slipping = true
-		rpm = lerpf(rpm, maxf(lerpf(p.idle_rpm, minf(p.clutch_rpm, p.redline * 0.45), thr), input_rpm), 0.05)
+		rpm = lerpf(rpm, maxf(lerpf(idle, minf(p.clutch_rpm, p.redline * 0.45), thr), input_rpm), 0.05)
 		engine_torque = p.engine_torque(rpm) * p.boost_factor(boost) * thr * clampf(thr * 1.5, 0.0, 1.0)
 	else:
-		rpm = clampf(input_rpm, p.idle_rpm, p.redline + 300.0)
+		rpm = clampf(input_rpm, idle, p.redline + 300.0)
 		if input_rpm >= p.redline:
 			engine_torque = -p.engine_brake
 		elif thr > 0.01:
@@ -719,9 +720,9 @@ func _substep(h: float) -> void:
 			engine_torque = -p.engine_brake * clampf(input_rpm / p.redline, 0.0, 1.0)
 		extra_inertia = p.engine_inertia * ratio * ratio / n_driven
 	if harm:
-		engine_torque = harm.pull(engine_torque)
+		engine_torque = harm.pull(engine_torque, rpm, h)
 		if harm.is_dead():
-			rpm = 0.0
+			rpm = harm.turned()
 			engine_torque = 0.0
 			extra_inertia = 0.0
 		if clutch_slipping:

@@ -77,8 +77,8 @@ const CHART := {"bumps": "Ход задней подвески, %", "jump": "Х�
 const SHOWS := {"clearance": "jump", "travel_front": "jump", "travel_rear": "jump", "bypass_gain": "jump", "bump_stop_stiffness": "jump",
 	"front_weight": "turn", "cg_above_floor": "turn", "loose_mass": "turn", "anti_roll_front": "turn", "anti_roll_rear": "turn", "mass": "start",
 	"engine_brake": "stop", "brake_force": "stop", "brake_bias_front": "stop", "lsd_coast": "turn"}
-const STRENGTH := [            # of what can break, 100 % = as built
-	["shafts", "Полуоси", "100% держат 4000 Нм на колесо. Блокировки, цепкие шины и турбина нагружают их сильнее всего."],
+const STRENGTH := [            # of what can break, 100 % = Damage.MADE
+	["shafts", "Полуоси", "100% держат 10 000 Нм на колесо. Блокировки, цепкие шины и турбина нагружают их сильнее всего."],
 	["box", "Сцепление и коробка", "Как долго терпят пробуксовку и приземления под газом."],
 	["arms", "Рычаги, тяги и ступицы", "Какой удар в колесо они выдержат и не погнутся."],
 	["springs", "Пружины и амортизаторы", "Какой пробой подвески они переживут."],
@@ -695,6 +695,8 @@ func _repairs(page: Control) -> void:
 	_heading(page, "Осмотр")
 	sheet = Inspection.new()
 	page.add_child(sheet)
+	sheet.ticked.connect(func(): spanner.only = sheet.marks.size())
+	_lines[-1].append({"node": sheet, "hint": "Стрелки влево и вправо выбирают поломку, Enter отмечает её. R чинит отмеченное, а без отметок всё.", "key": "sheet", "change": func(way: float): sheet.step(int(signf(way)))})
 	_switch(page, "Что может сломаться", Damage.LEVELS, func(): return sim.harm.level if sim.harm else 0, func(i):
 			harm_wanted.emit(i)
 			refresh(),
@@ -756,6 +758,7 @@ static func _mark(on: bool) -> StyleBoxFlat:
 
 
 func _pick(line: Dictionary) -> void:
+	sheet.picked = not line.is_empty() and line.node == sheet
 	if not _picked.is_empty():
 		_picked.node.add_theme_stylebox_override("panel", _mark(false))
 	_picked = line
@@ -795,6 +798,7 @@ func keys_pressed(event: InputEvent) -> bool:
 			KEY_DOWN, KEY_S: move(1)
 			KEY_LEFT, KEY_A: push(-1.0)
 			KEY_RIGHT, KEY_D: push(1.0)
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE when sheet.picked and not event.echo: sheet.tick()
 			KEY_F when not event.echo: wash_wanted.emit()
 			KEY_R when not event.echo: mend_wanted.emit()
 			KEY_Q when not event.echo: turn_page(-1)
@@ -807,6 +811,7 @@ func keys_pressed(event: InputEvent) -> bool:
 			JOY_BUTTON_DPAD_DOWN: move(1)
 			JOY_BUTTON_DPAD_LEFT: push(-1.0)
 			JOY_BUTTON_DPAD_RIGHT: push(1.0)
+			JOY_BUTTON_A when sheet.picked: sheet.tick()
 			JOY_BUTTON_X: wash_wanted.emit()
 			JOY_BUTTON_Y: mend_wanted.emit()
 			JOY_BUTTON_LEFT_SHOULDER: turn_page(-1)

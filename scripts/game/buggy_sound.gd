@@ -34,7 +34,7 @@ func _init() -> void:
 	_loops["jet"] = AudioStreamPlayer.new()
 	_loops["jet"].stream = _hiss()
 	add_child(_loops["jet"])
-	for k in [["leak", _made(_leak)], ["flap", _made(_flap)], ["scrape", _made(_scrape)], ["rattle", _made(_knocking)], ["hum", _made(_hum)]]:
+	for k in [["leak", _made(_leak)], ["flap", _made(_flap)], ["scrape", _made(_scrape)], ["rattle", _made(_knocking)], ["hum", _made(_hum)], ["starter", _made(_starter)]]:
 		_loops[k[0]] = _own(k[1], true)
 	for k in [["crunch", _made(_crunch, 0.9)], ["bang", _made(_burst, 0.7)], ["nuts", _made(_nuts, 0.55)], ["hammer", _made(_hammer, 0.5)]]:
 		_shots[k[0]] = _own(k[1], false)
@@ -123,6 +123,13 @@ static func _knocking(t: float, x: float, low: float) -> float:
 	return (sin(u * TAU * 310.0) * 0.6 + sin(u * TAU * 870.0) * 0.25 + x * 0.12 + low * 0.4) * exp(-u * 70.0)
 
 
+## The starter: a whine that drags over four compressions, four times a second.
+static func _starter(t: float, x: float, low: float) -> float:
+	var push := 0.5 + 0.5 * sin(t * TAU * 8.0)
+	var whine := sin(t * TAU * 420.0 + 9.0 * sin(t * TAU * 8.0)) * 0.22 + sin(t * TAU * 840.0 + 18.0 * sin(t * TAU * 8.0)) * 0.10
+	return whine * (1.0 - 0.45 * push) + (low * 1.5 + sin(t * TAU * 64.0) * 0.22) * push + (x - low) * 0.06
+
+
 ## A wheel bearing without grease.
 static func _hum(t: float, x: float, low: float) -> float:
 	return (sin(t * TAU * 92.0) * 0.4 + sin(t * TAU * 184.0 + sin(t * TAU * 8.0)) * 0.25 + low * 1.1 + (x - low) * 0.10) * (0.7 + 0.3 * sin(t * TAU * 16.0))
@@ -183,20 +190,21 @@ func shot(n: String, gain: float, rate: float) -> void:
 
 func update(sim: BuggySim, dt: float) -> void:
 	var p := sim.p
-	_rpm = lerpf(_rpm, clampf(sim.rpm, p.idle_rpm, p.redline + 100.0), 1.0 - exp(-dt * 30.0))
+	_rpm = lerpf(_rpm, clampf(sim.rpm, 0.55 * p.idle_rpm, p.redline + 100.0), 1.0 - exp(-dt * 30.0))
 	var rev := clampf((_rpm - p.idle_rpm) / (p.redline - p.idle_rpm), 0.0, 1.0)
 	var demand := sim.throttle * sim.tc_factor * (0.1 if sim.shifting() else 1.0)
 	var alive := (1.0 - hose) * (1.0 - still) * (0.0 if sim.harm and sim.harm.is_dead() else 1.0)      # off while it is washed
 	var drive := demand * (0.22 + 0.26 * sqrt(rev)) * alive
 	var coast := (0.14 + 0.11 * rev) * (1.0 - 0.7 * demand) * alive
 	if sim.harm and alive > 0.0:
-		# a cylinder that does not fire leaves a hole in the beat; without its silencer it roars
-		var gaps := 1.0 - sim.harm.fires()
-		_beat = fmod(_beat + dt * clampf(_rpm / 120.0, 6.0, 14.0), 1.0)
-		var beat := 1.0 - minf(gaps * 2.2, 0.8) * float(_beat < 0.45)
+		# every cylinder that does not fire leaves its own hole in the beat: one in four limps, two stagger
+		_beat = fmod(_beat + dt * clampf(_rpm / 120.0, 4.0, 12.0), 1.0)
+		var now: float = sim.harm.fires_in([0, 3, 2, 1][int(_beat * 4.0) % 4])
+		var beat := lerpf(sim.harm.fires(), now, lerpf(0.9, 0.5, rev)) * 0.85 + 0.15
 		var roar := 1.7 if sim.harm.lost.has("pipe") else 1.0
 		drive *= beat * roar
 		coast *= beat * roar
+	_loop("starter", 0.34 * float(sim.harm != null and sim.harm.stalled and sim.harm.crank > 0.0) * (1.0 - still) * (1.0 - hose), 0.95 + 0.05 * sin(_beat * TAU))
 	_wear(sim, rev, alive)
 	for i in 4:
 		var a: float = ANCHORS[i]

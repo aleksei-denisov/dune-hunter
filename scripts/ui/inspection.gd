@@ -1,25 +1,143 @@
 class_name Inspection
 extends Control
 ## The sheet on which the mechanic writes down what is broken: the buggy from above in ink, red
-## pencil round every damaged wheel, notes beside it.
+## pencil round every damaged wheel, notes beside it. A note can be ticked with the pencil: then the
+## spanner repairs only what is ticked.
+
+signal ticked
 
 const K := 0.88               # of the size the plan was drawn in
+const NOTES := 232.0          # where the notes below the drawing begin
+const ROW := 23.0
+const TEXT := 15
 var harm: Damage
-var _seen := -1
+var marks := {}               # keys of Damage.faults()
+var picked := false: set = _set_picked     # the keys of the keyboard are for this sheet
+var _notes: Array[Dictionary] = []         # {key, text, bad, box}
+var _rings := [0.0, 0.0, 0.0, 0.0, 0.0]    # how bad it is at the wheels and the engine
+var _at := -1                 # the note under the mouse or chosen with the keys
+var _seen := 0
 
 
 func _init() -> void:
 	custom_minimum_size.y = 298
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mouse_filter = Control.MOUSE_FILTER_PASS
+	mouse_exited.connect(_point.bind(-1))
+	resized.connect(_lay_out)
+
+
+func _set_picked(on: bool) -> void:
+	picked = on
+	_point(0 if on and _at < 0 and not _notes.is_empty() else _at if on else -1)
+
+
+func _point(i: int) -> void:
+	if i != _at:
+		_at = i
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if i >= 0 else Control.CURSOR_ARROW
+		queue_redraw()
 
 
 ## Air and oil go on leaking, so it is looked at again now and then.
 func look(at: Damage) -> void:
 	harm = at
-	var now := at.report().hash()
+	var now := at.faults().hash() + int(_wet())
 	if now != _seen:
 		_seen = now
-		queue_redraw()
+		_lay_out()
+
+
+func _wet() -> bool:
+	return harm != null and maxf(harm.damp[0], harm.damp[1]) > 0.5
+
+
+## What is ticked now, for the spanner. The ticks are gone afterwards.
+func take() -> Array:
+	var out := marks.keys()
+	marks.clear()
+	ticked.emit()
+	queue_redraw()
+	return out
+
+
+func step(way: int) -> void:
+	if not _notes.is_empty():
+		_point(posmod(_at + way, _notes.size()) if _at >= 0 else 0)
+
+
+func tick() -> void:
+	if _at < 0 or _at >= _notes.size():
+		return
+	var key: String = _notes[_at].key
+	if not marks.erase(key):
+		marks[key] = true
+	ticked.emit()
+	queue_redraw()
+
+
+func _gui_input(e: InputEvent) -> void:
+	if e is InputEventMouse:
+		var over := -1
+		for i in _notes.size():
+			if _notes[i].box.has_point(e.position):
+				over = i
+		if e is InputEventMouseMotion:
+			_point(over)
+		elif e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT and over >= 0:
+			_point(over)
+			tick()
+			accept_event()
+
+
+func _middle() -> Vector2:
+	return Vector2((size.x - 4) * 0.5, 122)
+
+
+func _wheels() -> Array:
+	return [Vector2(-44, -72), Vector2(44, -72), Vector2(-46, 62), Vector2(46, 62)].map(func(q): return _middle() + q * K)
+
+
+## Places for the notes: beside its wheel, the rest in lines below. The sheet grows with them.
+func _lay_out() -> void:
+	_notes.clear()
+	_rings.fill(0.0)
+	if harm == null:
+		return
+	var at := _wheels()
+	var lines := [0, 0, 0, 0]
+	var pen := Vector2(14, NOTES)
+	var all := harm.faults()
+	all.sort_custom(func(a, b): return a.bad > b.bad)      # the worst first
+	var still := {}
+	for f in all:
+		still[f.key] = true
+		var wide := Shop.plain().get_string_size(f.text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT).x + 22.0
+		var i: int = f.wheel
+		var place := Damage.place_of(f.key)
+		if i >= 0:
+			_rings[i] = maxf(_rings[i], f.bad)
+		elif place == "engine":
+			_rings[4] = maxf(_rings[4], f.bad)
+		var box := Rect2()
+		if i >= 0 and lines[i] < 5:
+			box = Rect2(14.0 if i % 2 == 0 else size.x - 9.0 - wide, at[i].y - 38.0 + lines[i] * 20.0, wide, 20.0)
+			lines[i] += 1
+		else:
+			var text: String = f.text if i < 0 else "%s: %s" % [Damage.WHEELS[i], f.text]
+			f.text = text
+			wide = Shop.plain().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT).x + 22.0
+			if pen.x + wide > size.x - 18.0 and pen.x > 14.0:
+				pen = Vector2(14, pen.y + ROW)
+			box = Rect2(pen, Vector2(wide, ROW))
+			pen.x += wide + 10.0
+		_notes.append({"key": f.key, "text": f.text, "bad": f.bad, "box": box})
+	for k in marks.keys():
+		if not still.has(k):
+			marks.erase(k)
+			ticked.emit()
+	_at = mini(_at, _notes.size() - 1)
+	custom_minimum_size.y = maxf(298.0, pen.y + ROW + 36.0)
+	queue_redraw()
 
 
 func _draw() -> void:
@@ -27,51 +145,45 @@ func _draw() -> void:
 	draw_rect(Rect2(r.position + Vector2(3, 4), r.size), Color(0, 0.03, 0.02, 0.35))
 	draw_texture_rect_region(Shop.pic("paper"), r, Rect2(300, 80, r.size.x * 2, r.size.y * 2))
 	Shop.lay(self, "tape_sand", Rect2(r.get_center().x - 34, -4, 68, 17), 4.0, Color(1, 1, 1, 0.93))
-	var middle := Vector2(r.get_center().x, 122)
+	var middle := _middle()
 	draw_set_transform(middle, 0.0, Vector2.ONE * K)
 	_plan(Vector2.ZERO)
 	draw_set_transform(Vector2.ZERO)
 	if harm == null:
 		return
-	var at := [Vector2(-44, -72), Vector2(44, -72), Vector2(-46, 62), Vector2(46, 62)].map(func(q): return middle + q * K)
-	var lines := [0, 0, 0, 0]
-	var below: Array[String] = []
-	var worst := [0.0, 0.0, 0.0, 0.0]
-	var all := harm.report()
-	all.sort_custom(func(a, b): return a[1] > b[1])      # the worst first
-	for q in all:
-		if q[2] < 0:
-			below.append(q[0])
-			continue
-		var i: int = q[2]
-		worst[i] = maxf(worst[i], q[1])
-		var left := i % 2 == 0
-		var y: float = at[i].y - 14 + lines[i] * 18
-		if lines[i] < 5:
-			draw_string(Shop.plain(), Vector2(14 if left else at[i].x + 34, y), q[0], HORIZONTAL_ALIGNMENT_LEFT if left else HORIZONTAL_ALIGNMENT_RIGHT, (at[i].x - 48) if left else (r.end.x - at[i].x - 48), 15, Shop.RED.darkened(0.12) if q[1] > 0.6 else Shop.INK)
-		lines[i] += 1
+	var at := _wheels()
 	for i in 4:
-		if worst[i] > 0.0:
-			_ring(at[i], Vector2(21, 34) * K, 1.0 + worst[i] * 1.6, i)
-	if harm.engine < 0.95 or harm.oil < 0.95 or harm.fan < 0.95 or harm.lining < 0.95 or harm.belt < 0.5 or harm.filter < 0.7 or harm.turbine < 0.9 or harm.fires_dry() < 0.98 or harm.cogs.count(1.0) < 8:
-		_ring(middle + Vector2(0, 88) * K, Vector2(26, 22) * K, 2.0, 5)
-	if not harm.dents.is_empty():
-		for d in harm.dents:
-			var spot := middle + Vector2(d.at.x, d.at.z) * 52.0 * K
-			for k in 3:
-				draw_line(spot + Vector2(-6, -4 + k * 4), spot + Vector2(6, -7 + k * 4), Shop.RED, 1.5, true)
-	var fits := 0
-	var long := 0
-	while fits < below.size() and long + below[fits].length() < 112:
-		long += below[fits].length() + 2
-		fits += 1
-	if fits < below.size():
-		var rest := below.size() - fits
-		below.resize(fits)
-		below.append("ещё %d" % rest)
-	var text := ", ".join(below) if not below.is_empty() else ("" if worst.max() > 0.0 else "Всё цело, можно ехать")
+		if _rings[i] > 0.0:
+			_ring(at[i], Vector2(21, 34) * K, 1.0 + _rings[i] * 1.6, i)
+	if _rings[4] > 0.0:
+		_ring(middle + Vector2(0, 88) * K, Vector2(26, 22) * K, 1.0 + _rings[4] * 1.6, 5)
+	for d in harm.dents:
+		var spot := middle + Vector2(d.at.x, d.at.z) * 52.0 * K
+		for k in 3:
+			draw_line(spot + Vector2(-6, -4 + k * 4), spot + Vector2(6, -7 + k * 4), Shop.RED, 1.5, true)
 	draw_line(Vector2(14, 226), Vector2(r.end.x - 14, 226), Color(Shop.INK, 0.25), 1.0)
-	draw_multiline_string(Shop.plain(), Vector2(14, 243), text, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 28, 15, 3, Shop.INK)
+	for i in _notes.size():
+		_note(_notes[i], i == _at)
+	var foot := "Отметь, что чинить. Без отметок ключ чинит всё."
+	if _notes.is_empty():
+		foot = "Всё цело, можно ехать"
+		if _wet():
+			foot = "Всё цело. Свечи мокрые, высохнут сами."
+		draw_string(Shop.plain(), Vector2(14, 246), foot, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT, Shop.INK)
+	else:
+		draw_string(Shop.plain(), Vector2(14, r.end.y - 9), foot, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(Shop.INK, 0.62))
+
+
+## A little box in ink, the words, and the tick of the red pencil.
+func _note(n: Dictionary, over: bool) -> void:
+	var box: Rect2 = n.box
+	var c := box.position + Vector2(6, box.size.y * 0.5)
+	draw_rect(Rect2(c - Vector2(5, 5), Vector2(10, 10)), Color(Shop.INK, 0.9 if over else 0.5), false, 1.2, true)
+	draw_string(Shop.plain(), box.position + Vector2(17, box.size.y * 0.5 + 5), n.text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT, Shop.RED.darkened(0.12) if n.bad > 0.6 else Shop.INK)
+	if over:
+		draw_line(box.position + Vector2(17, box.size.y - 1), box.position + Vector2(box.size.x - 4, box.size.y - 2), Color(Shop.INK, 0.6), 1.2, true)
+	if marks.has(n.key):
+		draw_polyline(PackedVector2Array([c + Vector2(-5, -1), c + Vector2(-1, 5), c + Vector2(3, -3), c + Vector2(9, -10)]), Shop.RED, 2.6, true)
 
 
 ## A ring drawn by hand: it does not quite meet its beginning.

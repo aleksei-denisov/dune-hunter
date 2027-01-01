@@ -221,6 +221,15 @@ func _run() -> void:
 	main.proving.fit()
 	await wait(5)
 	check(not main.view._rims[1].visible and main.proving.now.sim.harm.foot[1] == Damage.NONE, "a lost wheel is missing on the test track too")
+	# only what is ticked
+	harm.cyl[2] = 0.0
+	harm.belt = 0.0
+	harm.lost["belt"] = true
+	await wait(3)
+	main.garage.sheet.marks = {"valves": true}
+	main.garage.mend_wanted.emit()
+	await wait(190)
+	check(harm.cyl[2] == 1.0 and harm.belt == 0.0 and harm.foot[1] == Damage.NONE and main.garage.sheet.marks.is_empty() and main.view.mending < 0.0, "ticked on the sheet: only the valves are repaired")
 	await tap(KEY_R)
 	await wait(90)
 	check(main.view.mending > 0.0 and main.proving.hold and not main.view.driver.visible and main.garage.spanner.busy, "R in the setup: up on the jack")

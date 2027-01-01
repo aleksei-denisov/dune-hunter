@@ -1,5 +1,5 @@
 extends SceneTree
-## What breaks, when, and what it does to the driving. One group: add  -- blows | drive | engine | levels | wear | motor | springs
+## What breaks, when, and what it does to the driving. One group: add  -- blows | drive | engine | levels | wear | motor | heat | springs
 ##   godot --headless --path . --script res://tests/damage_tests.gd
 
 const DT := 1.0 / 120.0
@@ -7,7 +7,7 @@ var failures := 0
 
 
 func _init() -> void:
-	var groups := {"blows": _blows, "drive": _drive, "engine": _engine, "levels": _levels, "wear": _wear, "motor": _motor, "springs": _springs}
+	var groups := {"blows": _blows, "drive": _drive, "engine": _engine, "levels": _levels, "wear": _wear, "motor": _motor, "heat": _warmth, "springs": _springs}
 	var asked := OS.get_cmdline_user_args()
 	for name in groups:
 		if asked.is_empty() or name in asked:
@@ -29,7 +29,7 @@ class Stone extends Ground:
 		return (1.0 - d) * r * WorldField.LYING if d < 1.0 else 0.0
 
 
-func car(ground: Ground = null, level := Damage.REAL, awd := false) -> BuggySim:
+func car(ground: Ground = null, level := Damage.REAL, awd := false, as_sold := false) -> BuggySim:
 	var p := BuggyParams.load_json("res://data/vehicles/buggy.json")
 	if awd:
 		p.drivetrain = "AWD"
@@ -37,8 +37,15 @@ func car(ground: Ground = null, level := Damage.REAL, awd := false) -> BuggySim:
 		p.rear_diff = "locked"
 	var s := BuggySim.new(p, ground if ground else Ground.new())
 	s.harm = Damage.new(level)
+	if not as_sold:          # what breaks how is tried on parts as weak as the first ones
+		weaken(s.harm)
 	s.place(0, 0, 0)
 	return s
+
+
+func weaken(harm: Damage, times := 1.0) -> void:
+	for part in harm.strength:
+		harm.strength[part] = times / Damage.MADE[part]
 
 
 func run(s: BuggySim, seconds: float, gas := 0.0, brake := 0.0) -> void:
@@ -67,7 +74,8 @@ func hard_landings(most: int, shafts := 1.0) -> BuggySim:
 	p.final_drive = 5.6
 	var s := BuggySim.new(p, Ground.new())
 	s.harm = Damage.new()
-	s.harm.strengthen("shafts", shafts)
+	weaken(s.harm)
+	s.harm.strength.shafts = shafts / Damage.MADE.shafts
 	for n in most:
 		s.place(0, 0, 0, 2.5)
 		s.roll_at(18)
@@ -94,7 +102,7 @@ func _blows() -> void:
 	check(drop(1.5).harm.is_whole(), "a jump from 1.5 m does no harm")
 	var hard := drop(6.0).harm
 	check(hard.shock.has(1.0) == false and not hard.is_whole(), "from 6 m every shock suffers")
-	check(hard.report() == drop(6.0).harm.report(), "the same blow does the same harm")
+	check(hard.faults() == drop(6.0).harm.faults(), "the same blow does the same harm")
 	check(hit(0.6, 16.0).harm.is_whole(), "a low stone at 58 km/h is swallowed")
 	var mid := hit(1.0, 24.0).harm
 	check(mid.arm[1] > 0.0 or mid.hole[1] > 0.0, "a knee-high one at 86 km/h bends or punctures the right side")
@@ -109,6 +117,7 @@ func _blows() -> void:
 	check(hard_landings(30).harm.shaft.count(1.0) == 4, "nor do thirty landings on full gas with locked diffs")
 	check(hard_landings(60, 0.6).harm.shaft.has(0.0), "shafts of 60 % strength snap that way")
 	_steep()
+	_jumps()
 
 
 ## What broke them for the player: all wheels, all locked, a turbo, and uphill on full gas.
@@ -129,6 +138,23 @@ func _steep() -> void:
 			check(not s.harm.hits.any(func(q): return q[0] == "shaft"), "a climb with the strongest setup breaks none either")
 			return
 	check(false, "a steep slope is found")
+
+
+## As it is sold: built for jumping.
+func _jumps() -> void:
+	for h: float in [2.0, 4.0]:
+		var s := car(null, Damage.REAL, false, true)
+		for n in 12:
+			s.place(0, 0, 0, h)
+			s.roll_at(22)
+			run(s, 2.5, 0.6)
+		check(s.harm.is_whole(), "a dozen jumps from %.0f m leave it whole" % h)
+	var far := car(null, Damage.REAL, false, true)
+	for n in 6:
+		far.place(0, 0, 0, 14.0)
+		far.roll_at(25)
+		run(far, 3.0)
+	check(not far.harm.is_whole(), "falling from 14 m six times does not (%s)" % ", ".join(far.harm.faults().map(func(f): return f.text)))
 
 
 func _drive() -> void:
@@ -246,7 +272,7 @@ func _wear() -> void:
 	next.harm.unpack(file.get_value("damage", "state"))
 	next.rebuild()
 	# as text: writing rounds the last digit
-	check(str(next.harm.report()) == str(s.harm.report()) and next.radius == s.radius, "written to the file and read again it is just as broken")
+	check(str(next.harm.faults()) == str(s.harm.faults()) and next.radius == s.radius, "written to the file and read again it is just as broken")
 	next = car()
 	next.harm.unpack({"arm": "x", "foot": PackedInt32Array([9]), "dents": [1, [2]], "oil": NAN, "lost": 5, "air": PackedFloat64Array([NAN, 1, 1, 1])})
 	check(next.harm.is_whole(), "nonsense in the file breaks nothing")
@@ -288,9 +314,92 @@ func _motor() -> void:
 	s.harm.turbine = 0.0
 	run(s, 4.0, 1.0)
 	check(blown > 0.3 and s.boost < 0.05, "a burnt turbo makes no boost")
-	s = car()
-	s.harm.damp = 1.0
-	check(s.harm.fires() == 0.5, "wet plugs: two cylinders")
+	_misses()
+
+
+## One cylinder after the other falls out.
+func _misses() -> void:
+	var s := car()
+	run(s, 3.0)
+	var idle := s.rpm
+	s.harm.lead[1] = 0.0
+	run(s, 10.0)
+	check(not s.harm.stalled and s.rpm < 0.97 * idle, "three cylinders idle, but lower and uneven (%.0f and %.0f)" % [s.rpm, idle])
+	s.harm.lead[3] = 0.0
+	var two := pulls(s, 8.0)
+	check(two > 2.0 and not s.harm.stalled, "two still pull on the gas: %.0f km/h" % (two * 3.6))
+	run(s, 40.0, 0.0, 1.0)
+	check(s.harm.stalled and s.rpm == 0.0, "but die at idle")
+	run(s, 0.8, 0.5)
+	check(s.rpm > 100.0 and s.rpm < 400.0, "gas turns the starter (%.0f rpm)" % s.rpm)
+	run(s, 4.0, 1.0)
+	check(not s.harm.stalled and s.speed() > 1.0, "and it catches again")
+	s.harm.cyl[0] = 0.0
+	run(s, 30.0, 1.0)
+	check(s.harm.stalled and s.speed() < 1.0, "on one it stops, however long the starter turns")
+	s.harm.cyl.fill(0.0)
+	s.harm.heat = 130.0
+	var before := s.harm.heat
+	run(s, 20.0, 1.0)
+	check(s.harm.heat < before and s.harm.power() == 0.0, "with none it makes neither power nor heat")
+	check(s.harm.jobs() == (["engine"] as Array[String]), "it is on the sheet")
+	s.harm.mend("engine", ["leads"])
+	check(s.harm.stalled and s.harm.faults().size() == 1 and s.harm.faults()[0].key == "valves", "only the leads are put back: the valves stay burnt")
+	s.harm.mend("engine", ["valves"])
+	run(s, 3.0, 1.0)
+	check(s.harm.is_whole() and s.speed() > 3.0, "with the valves as well it runs")
+
+
+func _warmth() -> void:
+	print("Heat and water")
+	_puddles()
+	var s := car(null, Damage.REAL, false, true)
+	run(s, 300.0)
+	check(s.harm.heat > 60.0 and s.harm.heat < 95.0, "at idle %.0f degrees" % s.harm.heat)
+	run(s, 400.0, 0.45)
+	check(s.harm.heat > 70.0 and s.harm.heat < 105.0, "on an easy ride %.0f" % s.harm.heat)
+	run(s, 500.0, 1.0)
+	check(s.harm.heat > 95.0 and s.harm.heat < Damage.HOT and s.harm.is_whole(), "flat out %.0f, and nothing suffers" % s.harm.heat)
+	var t := s.harm.heat
+	s.harm.stalled = true
+	s.harm.cyl.fill(0.0)
+	run(s, 300.0)
+	check(s.harm.heat < t - 10.0 and s.harm.heat > 50.0, "switched off it cools slowly: %.0f after five minutes" % s.harm.heat)
+	s = car(null, Damage.REAL, false, true)
+	s.p.boost_bar = 0.9
+	run(s, 400.0, 1.0)
+	check(s.harm.heat > 95.0 and s.harm.heat < Damage.HOT, "with a turbo flat out %.0f" % s.harm.heat)
+	s.harm._snap_belt()
+	var most := 0.0
+	var sick := 0.0
+	for n in 240:
+		run(s, 1.0, 1.0)
+		most = maxf(most, s.harm.heat)
+		if sick == 0.0 and s.harm.fires() < 1.0:
+			sick = n
+	check(most < 185.0 and sick > 30.0 and s.harm.fires() < 0.8, "without the belt: valves suffer after %.0f s, after four minutes %.1f cylinders are left, never above %.0f" % [sick, s.harm.fires() * 4.0, most])
+
+
+class Lake extends Ground:
+	var deep := 1.0
+	var every := 0.0
+	func surface(x: float, z: float, h: float, up: float, out: Surface) -> void:
+		super(x, z, h, up, out)
+		out.pool = deep if every == 0.0 or fposmod(z, every) < 6.0 else 0.0
+
+
+func _puddles() -> void:
+	var l := Lake.new()
+	l.every = 60.0
+	var s := car(l, Damage.REAL, false, true)
+	s.roll_at(16)
+	run(s, 60.0, 0.5)
+	check(s.harm.fires() == 1.0, "a puddle now and then does not reach the plugs (%.2f)" % s.harm.damp[0])
+	l = Lake.new()
+	s = car(l, Damage.REAL, false, true)
+	s.harm.damp.fill(0.7)
+	check(is_equal_approx(s.harm.fires(), 0.5) and s.harm.is_whole(), "soaked: the lower plug of each side is out")
+	l.deep = 0.0
 	run(s, 30.0, 0.3)
 	check(s.harm.fires() == 1.0 and s.harm.is_whole(), "they dry by themselves")
 
@@ -328,7 +437,7 @@ func _springs() -> void:
 		run(s, 1.0, 0.5)
 		far += s.speed()
 	check(far > 500.0 and far < 20000.0, "a dry hub loses its wheel after %.1f km" % (far / 1000.0))
-	check(s.harm.report().any(func(q): return q[2] == 2), "and it is on the sheet")
+	check(s.harm.faults().any(func(q): return q.wheel == 2), "and it is on the sheet")
 	s.harm.mend_all()
 	check(s.harm.is_whole(), "repaired")
 	s = car()
@@ -357,7 +466,7 @@ func _levels() -> void:
 	g.r = 1.4
 	var tough := car(g)
 	for part in tough.harm.strength:
-		tough.harm.strengthen(part, 4.0)
+		tough.harm.strength[part] = 4.0 / Damage.MADE[part]
 	tough.roll_at(24.0)
 	run(tough, 2.5, 0.15)
 	check(tough.harm.is_whole() and not hit(1.4, 24.0).harm.is_whole(), "four times as strong it takes a stone that breaks the factory one")
@@ -367,19 +476,19 @@ func _levels() -> void:
 	check(tough.harm.strength.arms == 4.0 and tough.harm.strength.size() == 7 and tough.harm.copy().strength == tough.harm.strength, "nonsense is not taken")
 	var s := hit(2.0, 34.0)
 	var frozen := s.harm.copy()
-	check(not frozen.is_whole() and frozen.report() == s.harm.report(), "a copy for the proving ground is just as broken")
-	var before := frozen.report()
+	check(not frozen.is_whole() and frozen.faults() == s.harm.faults(), "a copy for the proving ground is just as broken")
+	var before := frozen.faults()
 	var c := car()
 	c.harm = frozen
 	c.rebuild()
 	c.place(0, 0, 0, 8.0)
 	run(c, 3.0, 0.5)
-	check(frozen.report() == before, "and does not get worse there")
+	check(frozen.faults() == before, "and does not get worse there")
 	var guard := 0
 	while not s.harm.jobs().is_empty() and guard < 10:
 		s.harm.mend(s.harm.jobs()[0])
 		guard += 1
-	check(s.harm.is_whole() and s.harm.report().is_empty(), "job by job everything is repaired (%d jobs)" % guard)
+	check(s.harm.is_whole() and s.harm.faults().is_empty(), "job by job everything is repaired (%d jobs)" % guard)
 	var fresh := car()
 	s.rebuild()
 	s.ground = fresh.ground

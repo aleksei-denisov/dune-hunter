@@ -1172,17 +1172,19 @@ func _break(dt: float) -> void:
 			_rims[i].visible = is_now != Damage.NONE
 		_show_dents()
 	# smoke from the engine, sparks from whatever scrapes along
-	var hot := smoothstep(Damage.HOT - 8.0, Damage.HOT + 35.0, harm.heat)
+	var hot := smoothstep(Damage.HOT, Damage.HOT + 35.0, harm.heat)
 	var burnt := (1.0 - harm.pressure()) * smoothstep(0.1, 0.6, sim.rpm / sim.p.redline)
-	var smokes := maxf(hot, 0.7 * burnt) if not harm.is_dead() else smoothstep(60.0, 140.0, harm.heat)
+	var smokes := maxf(hot, 0.7 * burnt) if not harm.is_dead() else smoothstep(95.0, 150.0, harm.heat)
 	var from := Vector3(0, _y0() + 0.55, sim.p.b() + 0.42)
 	# what comes out of the exhaust: blue from the turbo, black when it cannot breathe or misses
-	var soot := maxf(0.5 * smoothstep(0.55, 0.1, harm.filter), 0.9 * (1.0 - harm.fires())) * sim.throttle * float(sim.rpm > 1.0)
-	var blue := 0.8 * (1.0 - harm.turbine) * (0.3 + 0.7 * sim.throttle) * float(sim.rpm > 1.0 and sim.p.boost_bar > 0.0)
+	var choked := 0.5 * smoothstep(0.55, 0.1, harm.filter)
+	var raw := 0.5 * (1.0 - harm.fires())               # petrol that did not burn: pale
+	var soot := maxf(choked, raw) * sim.throttle * float(not harm.is_dead())
+	var blue := 0.8 * (1.0 - harm.turbine) * (0.3 + 0.7 * sim.throttle) * float(not harm.is_dead() and sim.p.boost_bar > 0.0)
 	var black := 0.75 * smoothstep(0.6, 1.0, smokes) * float(harm.engine < 0.5)
 	if maxf(soot, blue) > smokes:
 		smokes = minf(maxf(soot, blue), 0.6)
-		black = 0.85 if soot > blue else 0.0
+		black = 0.85 if soot > blue and choked > raw else 0.0
 		from = Vector3(0, _y0() + (0.75 if not harm.lost.has("pipe") else 0.15), sim.p.b() + 1.0)
 	if harm.level == Damage.OFF or mending >= 0.0 or washing >= 0.0:
 		smokes = 0.0
@@ -1223,14 +1225,17 @@ func _show_dents() -> void:
 
 
 const JACK := 0.7             # s up, and down again
+var _asked := []
 const JOB := 1.9              # s for each
 
 ## Repair: up on the jack, one job after the other, down again. False if there is nothing to do.
-func mend() -> bool:
+## only = what the player has marked on the sheet, none = everything.
+func mend(only := []) -> bool:
 	if mending >= 0.0:
 		_hurry = true
 		return true
-	_jobs = harm.jobs()
+	_asked = only
+	_jobs = harm.jobs(only)
 	if _jobs.is_empty() or washing >= 0.0:
 		return false
 	mending = 0.0
@@ -1245,7 +1250,8 @@ func mend() -> bool:
 ## The setup is closed in the middle of it: the rest is done at once.
 func finish() -> void:
 	if mending >= 0.0:
-		harm.mend_all()
+		for job in _jobs.slice(_job):
+			harm.mend(job, _asked)
 		for i in 4:
 			_spinners[i].position = Vector3.ZERO
 		_job = _jobs.size()
@@ -1291,7 +1297,7 @@ func _mend(dt: float) -> void:
 				n.position = home + Vector3(signf(out.x) * 0.5 if absf(out.x) > 0.1 else 0.0, 0.35, -0.7 if out.z < -1.0 else 0.0) * away
 	_was_t = t
 	if _job_t >= 1.0:
-		harm.mend(job)
+		harm.mend(job, _asked)
 		_straight = 0.0
 		_job += 1
 		_job_t = 0.0
@@ -1303,8 +1309,9 @@ func _change_wheel(i: int, t: float) -> void:
 	var side := 1.0 if i % 2 == 1 else -1.0
 	var out := smoothstep(0.10, 0.36, t) if t < 0.42 else 1.0 - smoothstep(0.46, 0.74, t)
 	var there := harm.foot[i] != Damage.NONE if t < 0.42 else true
+	var renewed := _asked.is_empty() or "tyre%d" % i in _asked or "wheel%d" % i in _asked
 	_rims[i].visible = there and out < 0.98
-	_tyres[i].visible = _rims[i].visible and (harm.foot[i] == Damage.WHOLE or t >= 0.42)
+	_tyres[i].visible = _rims[i].visible and (harm.foot[i] == Damage.WHOLE or t >= 0.42 and renewed)
 	_spinners[i].position = Vector3(side * 1.1 * out, -0.10 * out, 0)
 	if t >= 0.42:         # the arm is new as well
 		_hubs[i].rotation = Vector3(0, -sim.steer if i < 2 else 0.0, 0)
